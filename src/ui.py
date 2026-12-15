@@ -1,0 +1,698 @@
+import os
+import time
+from collections import OrderedDict
+from pathlib import Path
+
+import psutil
+from PySide6 import QtGui as G
+from PySide6 import QtWidgets as W
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+
+from . import dialogs as dlg
+from . import jobs, photos, xmp
+from .dialogs import button, confirm
+from .hardware import GB, Hardware, sensors
+from .store import Store, home
+
+THEME = """
+QWidget {background:#202226;color:#e2e5e9;font: 13px 'Malgun Gothic';}
+QMainWindow, QToolBar {background:#191b1e;}
+QToolBar {spacing:6px; padding:10px;border:0;}
+QPushButton,QToolButton,QComboBox,QDoubleSpinBox {background:#32353b;border:1px solid #40454b;border-radius:5px;padding:7px;}
+QPushButton:hover,QToolButton:hover {background:#454b55;}
+QPushButton:disabled,QToolButton:disabled {color:#808388;}
+QPushButton#primary {background:#a9daca;color:#152822;font-weight:bold;}
+QPushButton#primary:disabled {background:#536861;}
+QLabel#heading {color:#a9daca;font-size:14px;font-weight:bold;padding-top:8px;}
+QListWidget,QTreeView,QTableView,QPlainTextEdit,QLineEdit {background:#191b1e;border:0;selection-background-color:#446159;}
+QListWidget::item {padding:4px;}
+QListWidget::item:selected {background:#324a44;border:1px solid #a9daca;}
+QHeaderView::section {background:#2c2e32;padding:5px;border:0;}
+QProgressBar {background:#35393c;border:0;height:5px;}
+QProgressBar::chunk {background:#a9daca;}
+QGraphicsView {background:#101113;border:0;}
+QToolTip {background:#35393c;color:white;}
+"""
+
+
+def pixmap(a):
+    h, w, _ = a.shape
+    return G.QPixmap.fromImage(
+        G.QImage(a.tobytes(), w, h, w * 3, G.QImage.Format_RGB888).copy()
+    )
+
+
+def panel(parent):
+    w = W.QWidget()
+    parent.addWidget(w)
+    return W.QVBoxLayout(w)
+
+
+def row(layout, *widgets):
+    line = W.QHBoxLayout()
+    layout.addLayout(line)
+    for w in widgets:
+        line.addWidget(w)
+
+
+def heading(text):
+    label = W.QLabel(text)
+    label.setObjectName("heading")
+    return label
+
+
+class Window(W.QMainWindow):
+    def __init__(self, folder=None):
+        super().__init__()
+        self.setWindowTitle("Lightroom AI Editor   /   0.1.0")
+        self.resize(1420, 900)
+        self.db = Store(folder or home())
+        self.machine = QSettings("LRAI", "Editor")
+        self.hw = Hardware()
+        self.hw.select(self.machine.value("backend", "자동 선택"))
+        self.kind = ""
+        self.job = None
+        self.paths = []
+        self.items = {}
+        self.results = {}
+        self.cache = OrderedDict()
+        self.pending = None
+        self.viewer = None
+        self.errors = {}
+        self.stats = ""
+        self.sensor = None
+        self.folder = None
+        self.toolbar = self.addToolBar("작업")
+        self.toolbar.setMovable(False)
+        for t, fn in [
+            ("사진 불러오기", self.choose),
+            ("AI 자동 보정", self.predict),
+            ("보정 스타일 학습", self.learn),
+            ("현재 보정값 학습하기", self.feedback),
+            ("XMP 저장", self.save),
+            ("작업 되돌리기", self.undo),
+            ("설정", self.settings),
+        ]:
+            b = button(t, fn)
+            if t == "AI 자동 보정":
+                b.setObjectName("primary")
+            self.toolbar.addWidget(b)
+        menu = self.menuBar().addMenu("데이터")
+        for title, fn in [
+            ("AI 학습 데이터 백업", self.backup),
+            ("AI 학습 데이터 복원", self.restore),
+            ("데이터 저장 위치 변경", self.relocate),
+        ]:
+            menu.addAction(title, lambda checked=False, f=fn: f())
+        body = W.QWidget()
+        self.setCentralWidget(body)
+        base = W.QVBoxLayout(body)
+        split = W.QSplitter()
+        base.addWidget(split, 1)
+        left = panel(split)
+        left.addWidget(heading("브랜드 스타일"))
+        self.brand = W.QComboBox()
+        left.addWidget(self.brand)
+        self.brand.currentIndexChanged.connect(self.reset)
+        row(left, button("관리", self.manage), button("모델 이력", self.versions))
+        left.addWidget(heading("폴더 탐색기"))
+        self.tree = W.QTreeView()
+        self.fs = W.QFileSystemModel()
+        from PySide6.QtCore import QDir
+
+        self.fs.setFilter(QDir.AllDirs | QDir.NoDotAndDotDot | QDir.Drives)
+        self.fs.setRootPath("")
+        self.tree.setModel(self.fs)
+        self.tree.setHeaderHidden(True)
+        for i in range(1, 4):
+            self.tree.hideColumn(i)
+        self.tree.doubleClicked.connect(
+            lambda ix: self.load(Path(self.fs.filePath(ix)))
+        )
+        left.addWidget(self.tree, 1)
+        self.lists = {}
+        for key in ["최근 작업 폴더", "학습 폴더"]:
+            left.addWidget(heading(key))
+            self.lists[key] = W.QListWidget()
+            self.lists[key].setMaximumHeight(96)
+            self.lists[key].itemDoubleClicked.connect(
+                lambda i: self.load(Path(i.text()))
+            )
+            left.addWidget(self.lists[key])
+            self.recent(key)
+        self.sidebar = left.parentWidget()
+        center = panel(split)
+        self.title = W.QLabel("사진 불러오기에서 촬영 폴더를 선택하세요")
+        center.addWidget(self.title)
+        self.scene = W.QGraphicsScene(self)
+        self.view = W.QGraphicsView(self.scene)
+        self.view.setDragMode(W.QGraphicsView.ScrollHandDrag)
+        self.view.setRenderHint(G.QPainter.SmoothPixmapTransform)
+        center.addWidget(self.view, 1)
+        self.compare = W.QCheckBox("예상 보정 결과 · Lightroom과 다를 수 있음")
+        self.compare.toggled.connect(self.draw)
+        row(
+            center,
+            button("이전", lambda: self.navigate(-1)),
+            button("다음", lambda: self.navigate(1)),
+            self.compare,
+            button("−", lambda: self.view.scale(0.8, 0.8)),
+            button("맞춤", self.fit),
+            button("+", lambda: self.view.scale(1.25, 1.25)),
+        )
+        self.strip = W.QListWidget()
+        self.strip.setViewMode(W.QListView.IconMode)
+        self.strip.setMovement(W.QListView.Static)
+        self.strip.setWrapping(False)
+        self.strip.setUniformItemSizes(True)
+        self.strip.setGridSize(QSize(144, 122))
+        self.strip.setIconSize(QSize(110, 78))
+        self.strip.setFixedHeight(150)
+        self.strip.currentRowChanged.connect(self.preview)
+        center.addWidget(self.strip)
+        right = panel(split)
+        right.addWidget(heading("사진 정보"))
+        self.exif = W.QLabel()
+        self.exif.setWordWrap(True)
+        right.addWidget(self.exif)
+        right.addWidget(heading("보정값  /  현재 → 예상"))
+        self.fields = []
+        for label in dlg.LABELS:
+            field = W.QLabel("—")
+            field.setAlignment(Qt.AlignRight)
+            row(right, W.QLabel(label), field)
+            self.fields.append(field)
+        self.review = W.QLabel()
+        self.review.setWordWrap(True)
+        self.review.setStyleSheet("color:#efc18b")
+        right.addWidget(self.review)
+        self.options = button("강도 · 허용 범위 · 보호", self.adjust)
+        right.addWidget(self.options)
+        right.addStretch()
+        self.model_info = W.QLabel()
+        self.model_info.setWordWrap(True)
+        right.addWidget(self.model_info)
+        self.retry = button("실패 사진 다시 처리", self.retry_failed)
+        right.addWidget(self.retry)
+        split.setSizes([235, 900, 255])
+        split.setStretchFactor(1, 1)
+        self.progress = W.QProgressBar()
+        self.progress.setTextVisible(False)
+        base.addWidget(self.progress)
+        self.status = W.QLabel("대기 중")
+        self.status.setMinimumWidth(0)
+        self.usage = W.QLabel()
+        self.usage.setWordWrap(True)
+        self.usage.setMaximumWidth(410)
+        self.pause = button("일시정지", self.toggle)
+        self.stop = button("취소", lambda: self.job.cancel())
+        row(
+            base,
+            self.status,
+            self.usage,
+            self.pause,
+            self.stop,
+            button("오류 보기", self.show_errors),
+        )
+        self.reload()
+        self.busy(False)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.monitor)
+        self.timer.start(3000)
+        self.monitor()
+
+    @property
+    def s(self):
+        return self.brand.currentData()
+
+    @property
+    def current(self):
+        n = self.strip.currentRow()
+        return self.paths[n] if 0 <= n < len(self.paths) else None
+
+    def info(self, text):
+        W.QMessageBox.information(self, "Lightroom AI Editor", str(text))
+
+    def monitor(self):
+        self.usage.setText(
+            f"학습 {self.hw.train}  ·  추론 {self.hw.infer} {self.hw.names.get(self.hw.infer, '')}   RAM {psutil.virtual_memory().percent}%  {self.stats}"
+        )
+        if os.name == "nt" and not self.sensor:
+            self.sensor = jobs.Job(lambda j: sensors())
+            self.sensor.finished.connect(self.read_sensors)
+            self.sensor.start()
+
+    def read_sensors(self):
+        v = self.sensor.value or {}
+        if v.get("Load") is not None:
+            self.stats = f"GPU 최대 엔진 {v['Load']}% · 전용 {(v.get('Memory') or 0) / GB:.1f} GB"
+        self.sensor = None
+
+    def recent(self, key, path=None):
+        data = self.db.get("pref", key, [])
+        if path:
+            data = [str(path)] + [d for d in data if d != str(path)][:6]
+            self.db.put("pref", key, data)
+        self.lists[key].clear()
+        self.lists[key].addItems(data)
+
+    def reload(self, s=None):
+        self.brand.blockSignals(True)
+        self.brand.clear()
+        for i, name in self.db.styles().items():
+            self.brand.addItem(name, i)
+        self.brand.setCurrentIndex(max(0, self.brand.findData(s)))
+        self.brand.blockSignals(False)
+        self.reset()
+
+    def reset(self):
+        self.results.clear()
+        for p, item in self.items.items():
+            item.setText(p.name)
+            item.setData(Qt.CheckStateRole, None)
+        v = self.db.current(self.s)
+        self.model_info.setText(
+            f"학습 자료 {len(self.db.rows(self.s))}장 · "
+            + (f"모델 v{v}" if v else "활성 모델 없음")
+        )
+        self.draw()
+
+    def busy(self, on):
+        for w in (self.sidebar, self.toolbar, self.menuBar(), self.options, self.retry):
+            w.setDisabled(on)
+        for w in (self.pause, self.stop):
+            w.setEnabled(on)
+        self.pause.setText("일시정지")
+
+    def run(self, task, done=None, kind=""):
+        if self.job:
+            return
+        if kind != "train":
+            self.kind = kind
+        self.active_kind = kind
+        if kind != "train":
+            self.errors = {}
+        self.done = done
+        self.started = time.monotonic()
+        self.busy(True)
+        if kind not in ("thumb", "predict", "save", "feedback", "learn", "train"):
+            self.pause.setEnabled(False)
+            self.stop.setEnabled(False)
+        self.status.setText("작업 준비 중")
+        self.job = jobs.Job(task)
+        self.job.progress.connect(self.tick)
+        self.job.result.connect(self.result)
+        self.job.thumb.connect(self.thumbnail)
+        self.job.finished.connect(self.complete)
+        self.job.start()
+
+    def tick(self, name, n, total):
+        self.progress.setRange(0, total)
+        self.progress.setValue(n)
+        speed = n / max(time.monotonic() - self.started, 0.001)
+        self.status.setText(
+            f"{name}   전체 {total}   진행 {n}   남음 {total - n}   {speed:.1f}/초   오류 {len(self.job.failed)}"
+        )
+
+    def complete(self):
+        j = self.job
+        if self.active_kind != "train":
+            self.errors = j.failed
+        self.job = None
+        self.busy(False)
+        self.monitor()
+        self.status.setText(
+            ("취소됨" if j.cancelled else "작업 종료")
+            + f"   전체 {len(self.paths)}   예측 {len(self.results)}   오류 {len(self.errors)}   {time.monotonic() - self.started:.1f}초"
+        )
+        if j.error:
+            self.info(j.error)
+        elif not j.cancelled and self.done:
+            self.done(j.value)
+
+    def show_errors(self):
+        errors = self.job.failed if self.job else self.errors
+        self.info(
+            "\n".join(f"{p} · {e}" for p, e in list(errors.items())[:20]) or "오류 없음"
+        )
+
+    def retry_failed(self):
+        paths = list(self.errors)
+        if not paths:
+            return self.info("실패한 사진 없음")
+        if self.kind == "predict":
+            self.predict(paths)
+        elif self.kind == "save":
+            self.save(paths)
+        elif self.kind in ("learn", "feedback"):
+            self.collect(paths, self.kind)
+        else:
+            self.thumbs(paths)
+
+    def toggle(self):
+        if self.job.gate.is_set():
+            self.job.gate.clear()
+            self.pause.setText("재개")
+        else:
+            self.job.gate.set()
+            self.pause.setText("일시정지")
+
+    def choose(self):
+        d = W.QFileDialog.getExistingDirectory(self, "사진 폴더")
+        if d:
+            self.load(Path(d))
+
+    def load(self, path):
+        if self.job:
+            return
+        self.folder = path
+        self.recent("최근 작업 폴더", path)
+        self.run(lambda j: list(xmp.scan(path)), self.populate)
+
+    def populate(self, paths):
+        self.strip.clear()
+        self.scene.clear()
+        self.items = {}
+        self.results.clear()
+        self.paths = paths
+        self.cache.clear()
+        self.draw()
+        self.title.setText(f"사진 {len(paths)}장")
+        for p in paths:
+            item = W.QListWidgetItem(p.name, self.strip)
+            item.setToolTip(str(p))
+            self.items[p] = item
+        if paths:
+            self.strip.setCurrentRow(0)
+            self.thumbs(paths)
+
+    def thumbs(self, paths):
+        self.run(
+            lambda j: jobs.thumbnails(
+                j, paths, self.hw.plan["workers"], self.hw.plan["cache"] / 2
+            ),
+            kind="thumb",
+        )
+
+    def thumbnail(self, path, img, label):
+        item = self.items[path]
+        item.setIcon(G.QIcon(pixmap(img)))
+        item.setToolTip(str(path) + "\n" + label)
+
+    def navigate(self, step):
+        self.strip.setCurrentRow(
+            max(0, min(len(self.paths) - 1, self.strip.currentRow() + step))
+        )
+
+    def preview(self):
+        self.pending = self.current
+        self.scene.clear()
+        self.exif.clear()
+        self.draw()
+        if self.pending and not self.viewer:
+            self.start_preview()
+
+    def start_preview(self):
+        path = self.pending
+        self.pending = None
+        if path in self.cache:
+            return self.draw()
+        self.title.setText("불러오는 중…")
+        self.viewer = jobs.Job(
+            lambda j: (path, photos.decode(path, 1600, True), photos.metadata(path))
+        )
+        self.viewer.finished.connect(self.preview_done)
+        self.viewer.start()
+
+    def preview_done(self):
+        if self.viewer.error:
+            self.title.setText(self.viewer.error)
+        else:
+            p, img, m = self.viewer.value
+            self.cache[p] = (img, m)
+            while len(self.cache) > max(1, self.hw.plan["cache"] // 18):
+                self.cache.popitem(last=False)
+            self.draw()
+        self.viewer = None
+        if self.pending:
+            self.start_preview()
+
+    def fit(self):
+        self.view.fitInView(self.scene.sceneRect(), Qt.KeepAspectRatio)
+
+    def draw(self):
+        path = self.current
+        result = self.results.get(path, {})
+        edits = result.get("edits", {})
+        for k, w in zip(xmp.FIELDS, self.fields):
+            w.setText(
+                f"{result.get('before', {}).get(k, '—')} → {edits.get(k, '유지')}"
+            )
+        self.review.setText(" · ".join(result.get("review", [])))
+        if path not in self.cache:
+            return
+        (rgb, _, label), m = self.cache[path]
+        self.title.setText(path.name + "   /   " + label)
+        self.exif.setText(
+            f"{m['camera']}   ISO {m['iso'] or '—'}\nf/{m['aperture'] or '—'}   {m['speed'] or '—'} s"
+        )
+        self.scene.clear()
+        self.scene.addPixmap(
+            pixmap(
+                photos.simulate(rgb, edits)
+                if self.compare.isChecked() and edits
+                else rgb
+            )
+        )
+        self.scene.setSceneRect(self.scene.itemsBoundingRect())
+        self.fit()
+
+    def result(self, r):
+        if isinstance(r, Path):
+            self.items[r].setText("저장됨 · " + r.name)
+            self.items[r].setData(Qt.CheckStateRole, None)
+            self.results.pop(r, None)
+            if r == self.current:
+                self.draw()
+            return
+        p = r["path"]
+        self.results[p] = r
+        item = self.items[p]
+        item.setText(("확인 · " if r["review"] else "") + p.name)
+        if r["edits"]:
+            item.setCheckState(Qt.Unchecked if r["review"] else Qt.Checked)
+        if p == self.current:
+            self.draw()
+
+    def predict(self, paths=None):
+        if not self.db.current(self.s):
+            return self.info("보정 스타일 학습으로 두 세션 이상 등록하세요.")
+        if not paths:
+            self.reset()
+        self.collect(paths or self.paths, "predict")
+
+    def learn(self):
+        d = W.QFileDialog.getExistingDirectory(self, "한 촬영 세션의 RAW + XMP 폴더")
+        if d:
+            self.recent("학습 폴더", d)
+            self.run(
+                lambda j: list(xmp.scan(Path(d))),
+                lambda paths: self.collect(paths, "learn"),
+            )
+
+    def feedback(self):
+        self.collect(self.paths, "feedback")
+
+    def collect(self, paths, kind):
+        s = self.s
+        self.run(
+            lambda j: jobs.collect(j, paths, self.db, self.hw, s, kind),
+            (lambda rows: self.enroll(rows, kind)) if kind != "predict" else None,
+            kind,
+        )
+
+    def enroll(self, rows, kind):
+        if not rows:
+            return self.info(
+                "해당하는 RAW + XMP 쌍이 없습니다. 오류 보기도 확인하세요."
+            )
+        if kind == "feedback":
+            rows = dlg.approve(self, rows)
+        if not rows:
+            return
+        session, ok = W.QInputDialog.getText(
+            self,
+            "촬영 세션",
+            f"{len(rows)}장 등록 및 재학습 · 같은 예식은 항상 같은 세션명을 입력하세요.",
+        )
+        if not ok or not session.strip():
+            return
+        for r in rows:
+            r.pop("path")
+            r["session"] = xmp.digest(session.strip().casefold().encode())
+        self.db.add(self.s, rows)
+        self.retrain()
+
+    def retrain(self):
+        self.reset()
+        s = self.s
+        self.run(lambda j: jobs.retrain(j, self.db, s, self.hw), self.trained, "train")
+
+    def trained(self, m):
+        self.reset()
+        self.info(
+            ("새 모델 활성화" if m["accepted"] else "검증 오차 증가 · 기존 모델 유지")
+            + "\n"
+            + self.metrics(m)
+        )
+
+    def metrics(self, m):
+        return (
+            f"학습 {m['size']}장 · 검증 {m['validation']}장\n평균 절대 오차\n"
+            + "\n".join(f"{k}  {v:.3f}" for k, v in m["mae"].items())
+        )
+
+    def save(self, paths=None):
+        rows = [
+            self.results[p]
+            for p in paths or self.paths
+            if p in self.results
+            and self.results[p]["edits"]
+            and self.items[p].checkState() == Qt.Checked
+        ]
+        if not rows:
+            return self.info(
+                "저장할 사진을 썸네일에서 체크하세요. 확인 필요 사진은 기본 제외됩니다."
+            )
+        if confirm(
+            self,
+            f"{len(rows)}장의 XMP를 백업 후 저장할까요? Lightroom의 편집 내용을 먼저 파일에 저장하세요.",
+        ):
+            s = self.s
+            self.run(lambda j: jobs.save(j, self.db, s, rows), kind="save")
+
+    def undo(self):
+        if confirm(self, "전체 스타일 중 마지막 저장 작업을 되돌릴까요?"):
+            self.run(lambda j: self.db.undo(), self.undone)
+
+    def undone(self, r):
+        self.reset()
+        self.info(f"{r[0]}장 복원\n" + "\n".join(r[1][:10]))
+
+    def adjust(self):
+        cfg = dlg.adjust(self, self.db.config(self.s))
+        if cfg:
+            self.db.configure(self.s, cfg)
+            self.reset()
+
+    def settings(self):
+        dlg.hardware(self, self.hw)
+        self.machine.setValue("backend", self.hw.mode)
+        self.monitor()
+
+    def manage(self):
+        cmd, ok = W.QInputDialog.getItem(
+            self,
+            "브랜드 스타일",
+            "관리",
+            ["생성", "이름 변경", "복제", "삭제", "스타일 백업", "재학습"],
+            0,
+            False,
+        )
+        if not ok:
+            return
+        if cmd == "재학습":
+            return self.retrain()
+        if cmd == "스타일 백업":
+            return self.backup([self.s])
+        if cmd == "삭제":
+            if confirm(self, "현재 스타일과 학습 자료를 삭제할까요?"):
+                self.db.delete(self.s)
+                self.reload()
+            return
+        name, ok = W.QInputDialog.getText(self, cmd, "스타일 이름")
+        if not ok or not name.strip():
+            return
+        s = self.s
+        if cmd == "생성":
+            s = self.db.create(name)
+        elif cmd == "복제":
+            with self.db.db:
+                s = self.db.import_style(self.db.export(s), name)
+        else:
+            self.db.rename(s, name)
+        self.reload(s)
+
+    def versions(self):
+        versions = self.db.versions(self.s)
+        if not versions:
+            return self.info("저장된 모델 없음")
+        key, ok = W.QInputDialog.getItem(
+            self, "모델 이력", "버전 선택", [str(i) for i in versions], 0, False
+        )
+        if ok and confirm(
+            self, self.metrics(versions[int(key)]) + "\n이 버전으로 전환할까요?"
+        ):
+            self.db.activate(self.s, int(key))
+            self.reset()
+
+    def backup(self, ids=None):
+        path, _ = W.QFileDialog.getSaveFileName(
+            self, "학습 데이터 백업", "", "*.lraibackup"
+        )
+        if path:
+            p = Path(path)
+            if p.suffix != ".lraibackup":
+                p = Path(path + ".lraibackup")
+            raws = (
+                self.paths
+                if self.paths
+                and confirm(
+                    self, "열린 폴더의 원본 RAW도 포함할까요? 기본값은 제외입니다."
+                )
+                else []
+            )
+            self.run(
+                lambda j: self.db.backup(p, ids, raws), lambda _: self.info("백업 완료")
+            )
+
+    def restore(self):
+        p, _ = W.QFileDialog.getOpenFileName(
+            self, "학습 데이터 복원", "", "*.lraibackup"
+        )
+        if p:
+            self.hw = Hardware()
+            self.machine.setValue("backend", "자동 선택")
+            self.run(lambda j: self.db.restore(Path(p)), lambda _: self.reload())
+
+    def relocate(self):
+        d = W.QFileDialog.getExistingDirectory(self, "데이터를 복사할 빈 폴더")
+        if not d:
+            return
+        if any(Path(d).iterdir()) or Path(d).resolve().is_relative_to(
+            Path(__file__).resolve().parents[1]
+        ):
+            return self.info("프로그램 외부의 빈 폴더를 선택하세요.")
+        from sqlite3 import connect
+
+        dest = connect(Path(d) / "editor.sqlite")
+        try:
+            self.db.db.backup(dest)
+        finally:
+            dest.close()
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LightroomAIEditor"
+        (root / "location.txt").write_text(d, "utf8")
+        self.db.db.close()
+        self.db = Store(Path(d))
+        self.info("저장 위치 변경 완료 · 기존 복사본 유지")
+
+    def closeEvent(self, event):
+        if self.job or self.viewer:
+            event.ignore()
+            self.status.setText("실행 중인 작업이 끝난 뒤 종료하세요.")
+            return
+        self.timer.stop()
+        if self.sensor:
+            self.sensor.wait()
+        self.db.db.close()
+        event.accept()

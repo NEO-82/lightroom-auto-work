@@ -1,0 +1,117 @@
+name: Windows x64
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      OMP_NUM_THREADS: '1'
+      QT_QPA_PLATFORM: offscreen
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      digest: ${{ steps.package.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install uv pytest==9.2.0 -r requirements.txt -c installer/windows-constraints.txt
+      - run: python -m pytest -q -rs
+      - name: Ensure Inno Setup 6
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+          }
+      - id: package
+        run: ./scripts/build.ps1
+      - name: Install, verify payload, smoke test and uninstall
+        env:
+          INSTALLER: ${{ steps.package.outputs.installer }}
+          EXPECTED: ${{ steps.package.outputs.digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Get-Item "dist\$env:INSTALLER").FullName
+          $root = "$env:LOCALAPPDATA\Programs\LightroomAIEditor"
+          if ((Get-FileHash $exe).Hash -ne $env:EXPECTED) { throw 'Checksum mismatch' }
+          $rc = (Start-Process $exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait).ExitCode
+          if ($rc -ne 0) { throw "Installer $rc" }
+          python scripts/verify_setup.py "$root"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed payload differs from staging' }
+          & "$root\runtime\python.exe" -B -E -s "$root\runtime\editor.py" --smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Launch failed' }
+          $rc = (Start-Process "$root\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru).ExitCode
+          if ($rc -ne 0 -or (Test-Path "$root\runtime\editor.py") -or !(Test-Path "$env:LOCALAPPDATA\LightroomAIEditor\editor.sqlite")) {
+            throw 'Uninstall or data retention failed'
+          }
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-x64-v${{ steps.package.outputs.version }}-${{ github.run_attempt }}
+          path: |
+            dist/${{ steps.package.outputs.installer }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+      - name: Link Actions download
+        run: |
+          "[Windows x64 + SHA256SUMS.txt](${{ steps.upload.outputs.artifact-url }})" >> $env:GITHUB_STEP_SUMMARY
+
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-v${{ needs.build.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: package
+      - name: Publish a new version after verifying both assets
+        working-directory: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $DIGEST =~ ^[a-f0-9]{64}$ ]]
+          tag="v$VERSION"
+          exe="Lightroom_AI_Editor_${tag}_Windows_x64_Setup.exe"
+          printf '%s  %s\n' "$DIGEST" "$exe" | cmp - SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$releases"; then
+            echo "Release $tag already exists. Published assets are preserved."
+            gh release view "$tag" --json isDraft,url --jq 'select(.isDraft == false) | .url' | grep '^https://' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag")
+          jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' <<< "$refs" >/dev/null
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Lightroom AI Editor $tag" \
+            --notes "Windows x64 시험판입니다. 설치 전 SHA256SUMS.txt와 대조하고 사진 복사본으로 먼저 검증하세요." \
+            "$exe" SHA256SUMS.txt
+          gh release download "$tag" --dir verify
+          cmp SHA256SUMS.txt verify/SHA256SUMS.txt
+          (cd verify && sha256sum --strict -c SHA256SUMS.txt)
+          gh release edit "$tag" --draft=false
+          gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
