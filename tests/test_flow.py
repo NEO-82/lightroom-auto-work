@@ -268,3 +268,32 @@ def test_window_predict_save_undo(tmp_path, monkeypatch):
     wait()
     assert not xmp.sidecar(path).exists()
     w.close()
+
+
+
+def test_folder_navigation_does_not_scan(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from src.ui import Window
+    app = QApplication.instance() or QApplication([])
+    w = Window(tmp_path)
+    p = tmp_path / "session"
+    p.mkdir()
+    child = p / "nested"
+    child.mkdir()
+    Image.new("RGB", (40, 40)).save(p / "top.jpg")
+    Image.new("RGB", (40, 40)).save(child / "nested.jpg")
+    w.show()
+    w.show_work()
+    w.select_recent(p)
+    app.processEvents()
+    assert w.job is None and not w.paths
+    assert not w.recursive.isChecked()
+    w.load(p)
+    until = time.monotonic() + 12
+    while (w.job or w.viewer) and time.monotonic() < until:
+        app.processEvents()
+        time.sleep(0.01)
+    assert w.paths == [p / "top.jpg"]
+    assert w.job is None and w.viewer is None
+    w.close()

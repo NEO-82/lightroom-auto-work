@@ -2,8 +2,8 @@ Unicode True
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
-Name "Lightroom AI Editor 0.1.0"
-OutFile "..\dist\Lightroom_AI_Editor_v0.1.0_Windows_x64_Setup.exe"
+Name "Lightroom AI Editor 0.2.0"
+OutFile "..\dist\Lightroom_AI_Editor_v0.2.0_Windows_x64_Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LightroomAIEditor"
 RequestExecutionLevel user
 SetCompressor zlib
@@ -30,7 +30,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Lightroom AI Editor.lnk" "$INSTDIR\runtime\pythonw.exe" '-B -E -s "$INSTDIR\runtime\editor.py"'
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Lightroom AI Editor"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   ExecWait '"$INSTDIR\runtime\pythonw.exe" -B -E -s "$INSTDIR\runtime\editor.py" --probe' $0
   ${If} $0 != 0
@@ -46,3 +46,4 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd
+

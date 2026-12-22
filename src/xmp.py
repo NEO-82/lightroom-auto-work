@@ -40,15 +40,21 @@ def defaults():
     }
 
 
-def scan(folder):
+def scan(folder, recursive=True, check=None, extensions=None):
     def fail(error):
         raise error
 
     for base, dirs, files in os.walk(folder, onerror=fail):
+        if check:
+            check()
         dirs.sort()
+        if not recursive:
+            dirs.clear()
         for f in sorted(files):
+            if check:
+                check()
             p = Path(base) / f
-            if p.suffix.lower() in RAW | VIEW and not p.is_symlink():
+            if p.suffix.lower() in (RAW | VIEW if extensions is None else extensions) and not p.is_symlink():
                 yield p
 
 
@@ -188,3 +194,4 @@ def replace(path, old, new):
                 os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+

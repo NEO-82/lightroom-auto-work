@@ -74,7 +74,7 @@ def pooled(job, paths, workers, fn, name):
 
 
 def thumbnails(job, paths, workers, budget=96):
-    size = max(36, min(112, int((budget * 1024**2 / (4 * max(len(paths), 1))) ** 0.5)))
+    size = max(80, min(224, int((budget * 1024**2 / (4 * max(len(paths), 1))) ** 0.5)))
     for path, (img, label) in pooled(
         job, paths, workers, lambda p: thumbnail(p, size), "썸네일"
     ):
@@ -164,3 +164,4 @@ def retrain(job, db, s, hw):
     job.check()
     db.save_model(s, model)
     return model
+

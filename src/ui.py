@@ -6,7 +6,7 @@ from pathlib import Path
 import psutil
 from PySide6 import QtGui as G
 from PySide6 import QtWidgets as W
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QPoint
 
 from . import dialogs as dlg
 from . import jobs, photos, xmp
@@ -15,12 +15,14 @@ from .hardware import GB, Hardware, sensors
 from .store import Store, home
 
 THEME = """
-QWidget {background:#202226;color:#e2e5e9;font: 13px 'Malgun Gothic';}
+QWidget {background:#202226;color:#e2e5e9;font: 14px 'Malgun Gothic';}
 QMainWindow, QToolBar {background:#191b1e;}
 QToolBar {spacing:6px; padding:10px;border:0;}
 QPushButton,QToolButton,QComboBox,QDoubleSpinBox {background:#32353b;border:1px solid #40454b;border-radius:5px;padding:7px;}
 QPushButton:hover,QToolButton:hover {background:#454b55;}
-QPushButton:disabled,QToolButton:disabled {color:#808388;}
+QPushButton:disabled,QToolButton:disabled {color:#a0a5ad;}
+QPushButton#homeAction {text-align:left;padding:18px;background:#30363c;border-radius:9px;border:1px solid #505a65;color:#f0f4f6;font-size:17px;font-weight:bold;}
+QPushButton#homeAction:hover {background:#3d514e;border-color:#a9daca;}
 QPushButton#primary {background:#a9daca;color:#152822;font-weight:bold;}
 QPushButton#primary:disabled {background:#536861;}
 QLabel#heading {color:#a9daca;font-size:14px;font-weight:bold;padding-top:8px;}
@@ -64,7 +66,7 @@ def heading(text):
 class Window(W.QMainWindow):
     def __init__(self, folder=None):
         super().__init__()
-        self.setWindowTitle("Lightroom AI Editor   /   0.1.0")
+        self.setWindowTitle("Lightroom AI Editor   /   0.2.0")
         self.resize(1420, 900)
         self.db = Store(folder or home())
         self.machine = QSettings("LRAI", "Editor")
@@ -82,10 +84,18 @@ class Window(W.QMainWindow):
         self.stats = ""
         self.sensor = None
         self.folder = None
+        self.pending_load = None
+        self.thumb_attempted = set()
+        self.thumbnail_cancelled = False
+        self.thumb_timer = QTimer(self)
+        self.thumb_timer.setSingleShot(True)
+        self.thumb_timer.setInterval(120)
+        self.thumb_timer.timeout.connect(self.visible_thumbs)
         self.toolbar = self.addToolBar("작업")
         self.toolbar.setMovable(False)
         for t, fn in [
-            ("사진 불러오기", self.choose),
+            ("홈", self.show_home),
+            ("사진 폴더 선택", self.choose),
             ("AI 자동 보정", self.predict),
             ("보정 스타일 학습", self.learn),
             ("현재 보정값 학습하기", self.feedback),
@@ -105,7 +115,9 @@ class Window(W.QMainWindow):
         ]:
             menu.addAction(title, lambda checked=False, f=fn: f())
         body = W.QWidget()
-        self.setCentralWidget(body)
+        self.pages = W.QStackedWidget()
+        self.setCentralWidget(self.pages)
+        self.pages.addWidget(body)
         base = W.QVBoxLayout(body)
         split = W.QSplitter()
         base.addWidget(split, 1)
@@ -114,7 +126,9 @@ class Window(W.QMainWindow):
         self.brand = W.QComboBox()
         left.addWidget(self.brand)
         self.brand.currentIndexChanged.connect(self.reset)
-        row(left, button("관리", self.manage), button("모델 이력", self.versions))
+        self.manage_button = button("관리", self.manage)
+        self.versions_button = button("모델 이력", self.versions)
+        row(left, self.manage_button, self.versions_button)
         left.addWidget(heading("폴더 탐색기"))
         self.tree = W.QTreeView()
         self.fs = W.QFileSystemModel()
@@ -126,17 +140,29 @@ class Window(W.QMainWindow):
         self.tree.setHeaderHidden(True)
         for i in range(1, 4):
             self.tree.hideColumn(i)
-        self.tree.doubleClicked.connect(
-            lambda ix: self.load(Path(self.fs.filePath(ix)))
-        )
+        # QFileSystemModel enumerates directories only. Selecting or expanding a
+        # directory must never trigger a photo scan.
         left.addWidget(self.tree, 1)
+        self.tree.selectionModel().currentChanged.connect(self.folder_selected)
+        self.selected_folder = W.QLabel("폴더를 선택하세요")
+        self.selected_folder.setWordWrap(True)
+        left.addWidget(self.selected_folder)
+        self.recursive = W.QCheckBox("하위 폴더 포함")
+        self.recursive.setChecked(False)
+        left.addWidget(self.recursive)
+        self.file_filter = W.QComboBox()
+        self.file_filter.addItems(["전체 사진", "RAW만", "JPG만"])
+        left.addWidget(self.file_filter)
+        self.open_folder = button("선택한 폴더 불러오기", self.open_selected)
+        self.open_folder.setObjectName("primary")
+        left.addWidget(self.open_folder)
         self.lists = {}
         for key in ["최근 작업 폴더", "학습 폴더"]:
             left.addWidget(heading(key))
             self.lists[key] = W.QListWidget()
             self.lists[key].setMaximumHeight(96)
             self.lists[key].itemDoubleClicked.connect(
-                lambda i: self.load(Path(i.text()))
+                lambda i: self.select_recent(Path(i.text()))
             )
             left.addWidget(self.lists[key])
             self.recent(key)
@@ -164,11 +190,21 @@ class Window(W.QMainWindow):
         self.strip.setViewMode(W.QListView.IconMode)
         self.strip.setMovement(W.QListView.Static)
         self.strip.setWrapping(False)
+        self.strip.setFlow(W.QListView.LeftToRight)
+        self.strip.setHorizontalScrollMode(W.QAbstractItemView.ScrollPerPixel)
+        self.strip.setLayoutMode(W.QListView.Batched)
+        self.strip.setBatchSize(100)
         self.strip.setUniformItemSizes(True)
-        self.strip.setGridSize(QSize(144, 122))
-        self.strip.setIconSize(QSize(110, 78))
-        self.strip.setFixedHeight(150)
+        self.strip.setGridSize(QSize(180, 154))
+        self.strip.setIconSize(QSize(160, 112))
+        self.strip.setFixedHeight(170)
         self.strip.currentRowChanged.connect(self.preview)
+        self.strip.horizontalScrollBar().valueChanged.connect(self.schedule_thumbs)
+        self.thumb_size = W.QComboBox()
+        self.thumb_size.addItems(["작게", "보통", "크게"])
+        self.thumb_size.setCurrentIndex(1)
+        self.thumb_size.currentIndexChanged.connect(self.resize_strip)
+        row(center, W.QLabel("썸네일 크기"), self.thumb_size)
         center.addWidget(self.strip)
         right = panel(split)
         right.addWidget(heading("사진 정보"))
@@ -194,7 +230,8 @@ class Window(W.QMainWindow):
         right.addWidget(self.model_info)
         self.retry = button("실패 사진 다시 처리", self.retry_failed)
         right.addWidget(self.retry)
-        split.setSizes([235, 900, 255])
+        self.sidebar.setMinimumWidth(255)
+        split.setSizes([275, 850, 295])
         split.setStretchFactor(1, 1)
         self.progress = W.QProgressBar()
         self.progress.setTextVisible(False)
@@ -214,12 +251,85 @@ class Window(W.QMainWindow):
             self.stop,
             button("오류 보기", self.show_errors),
         )
+        self.build_home()
         self.reload()
         self.busy(False)
+        self.show_home()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.monitor)
         self.timer.start(3000)
         self.monitor()
+
+    def build_home(self):
+        page = W.QWidget()
+        layout = W.QVBoxLayout(page)
+        layout.setContentsMargins(48, 35, 48, 35)
+        layout.addStretch()
+        title = W.QLabel("Lightroom AI Editor")
+        title.setStyleSheet("font-size:32px;font-weight:bold;color:#a9daca;")
+        layout.addWidget(title, 0, Qt.AlignHCenter)
+        subtitle = W.QLabel("원하는 작업을 선택하세요")
+        layout.addWidget(subtitle, 0, Qt.AlignHCenter)
+        self.home_status = W.QLabel()
+        layout.addWidget(self.home_status, 0, Qt.AlignHCenter)
+        for title, desc, fn in [
+            ("내 보정 스타일 학습하기", "Lightroom에서 저장한 RAW + XMP로 나만의 AI 만들기", self.learn),
+            ("새로운 사진 자동 보정하기", "사진 폴더 선택 → AI 보정 → 결과 검토 → XMP 저장", self.choose),
+            ("AI 추가 학습하기", "수정한 XMP를 다시 불러와 기존 스타일 개선", self.choose_feedback),
+            ("AI 학습 데이터 관리", "스타일 관리, 모델 이력, 다른 PC로 이전", self.data_actions),
+        ]:
+            b = button(title + "\n" + desc, fn)
+            b.setObjectName("homeAction")
+            b.setMinimumHeight(76)
+            b.setMaximumWidth(780)
+            layout.addWidget(b, 0, Qt.AlignHCenter)
+        layout.addStretch()
+        self.home_page = page
+        self.pages.addWidget(page)
+
+    def show_home(self):
+        if self.job:
+            return
+        self.home_status.setText(self.brand.currentText() + " · " + self.model_info.text())
+        self.pages.setCurrentWidget(self.home_page)
+        self.toolbar.hide()
+
+    def show_work(self):
+        self.pages.setCurrentIndex(0)
+        self.toolbar.show()
+
+    def choose_feedback(self):
+        self.show_work()
+        self.info("Lightroom에서 수정한 사진의 XMP를 저장한 뒤 사진 폴더를 선택하고 '현재 보정값 학습하기'를 누르세요.")
+        self.choose()
+
+    def data_actions(self):
+        self.show_work()
+        actions = {"스타일 관리": self.manage, "모델 이력": self.versions,
+                   "학습 데이터 내보내기": self.backup, "학습 데이터 가져오기": self.restore,
+                   "데이터 저장 위치": self.relocate}
+        choice, ok = W.QInputDialog.getItem(self, "AI 학습 데이터 관리", "작업 선택", list(actions), 0, False)
+        if ok:
+            actions[choice]()
+
+    def folder_selected(self, current, previous):
+        if not hasattr(self, "selected_folder"):
+            return
+        path = self.fs.filePath(current)
+        self.selected_folder.setText(path or "폴더를 선택하세요")
+
+    def select_recent(self, path):
+        ix = self.fs.index(str(path))
+        if ix.isValid():
+            self.tree.setCurrentIndex(ix)
+            self.tree.scrollTo(ix)
+
+    def open_selected(self):
+        ix = self.tree.currentIndex()
+        if ix.isValid():
+            self.load(Path(self.fs.filePath(ix)))
+        else:
+            self.info("먼저 사진이 있는 폴더를 선택하세요.")
 
     @property
     def s(self):
@@ -278,8 +388,11 @@ class Window(W.QMainWindow):
         self.draw()
 
     def busy(self, on):
-        for w in (self.sidebar, self.toolbar, self.menuBar(), self.options, self.retry):
+        for w in (self.toolbar, self.menuBar(), self.options, self.retry,
+                  self.brand, self.manage_button, self.versions_button):
             w.setDisabled(on)
+        # Allow explicit selection of a replacement folder during scans/thumbnails.
+        self.sidebar.setDisabled(on and self.active_kind not in ("scan", "thumb"))
         for w in (self.pause, self.stop):
             w.setEnabled(on)
         self.pause.setText("일시정지")
@@ -287,15 +400,15 @@ class Window(W.QMainWindow):
     def run(self, task, done=None, kind=""):
         if self.job:
             return
-        if kind != "train":
+        if kind not in ("train", "thumb"):
             self.kind = kind
         self.active_kind = kind
-        if kind != "train":
+        if kind not in ("train", "thumb"):
             self.errors = {}
         self.done = done
         self.started = time.monotonic()
         self.busy(True)
-        if kind not in ("thumb", "predict", "save", "feedback", "learn", "train"):
+        if kind not in ("scan", "thumb", "predict", "save", "feedback", "learn", "train"):
             self.pause.setEnabled(False)
             self.stop.setEnabled(False)
         self.status.setText("작업 준비 중")
@@ -316,7 +429,8 @@ class Window(W.QMainWindow):
 
     def complete(self):
         j = self.job
-        if self.active_kind != "train":
+        finished_kind = self.active_kind
+        if finished_kind not in ("train", "thumb"):
             self.errors = j.failed
         self.job = None
         self.busy(False)
@@ -325,10 +439,19 @@ class Window(W.QMainWindow):
             ("취소됨" if j.cancelled else "작업 종료")
             + f"   전체 {len(self.paths)}   예측 {len(self.results)}   오류 {len(self.errors)}   {time.monotonic() - self.started:.1f}초"
         )
+        if self.pending_load:
+            request = self.pending_load
+            self.pending_load = None
+            self.load(*request)
+            return
+        if finished_kind == "thumb" and j.cancelled:
+            self.thumbnail_cancelled = True
         if j.error:
             self.info(j.error)
         elif not j.cancelled and self.done:
             self.done(j.value)
+        if not self.job and not self.thumbnail_cancelled:
+            self.schedule_thumbs()
 
     def show_errors(self):
         errors = self.job.failed if self.job else self.errors
@@ -347,6 +470,8 @@ class Window(W.QMainWindow):
         elif self.kind in ("learn", "feedback"):
             self.collect(paths, self.kind)
         else:
+            self.thumbnail_cancelled = False
+            self.thumb_attempted.difference_update(paths)
             self.thumbs(paths)
 
     def toggle(self):
@@ -358,44 +483,93 @@ class Window(W.QMainWindow):
             self.pause.setText("일시정지")
 
     def choose(self):
-        d = W.QFileDialog.getExistingDirectory(self, "사진 폴더")
+        self.show_work()
+        d = W.QFileDialog.getExistingDirectory(self, "작업할 사진 폴더")
         if d:
+            self.select_recent(Path(d))
             self.load(Path(d))
 
-    def load(self, path):
+    def load(self, path, recursive=None, filter_index=None):
+        path = Path(path)
+        if not path.name or path.parent == path:
+            return self.info("디스크 전체는 불러올 수 없습니다. 사진이 있는 하위 폴더를 선택하세요.")
+        if recursive is None:
+            recursive = self.recursive.isChecked()
+        if filter_index is None:
+            filter_index = self.file_filter.currentIndex()
         if self.job:
+            if self.active_kind in ("scan", "thumb"):
+                self.pending_load = (path, recursive, filter_index)
+                self.job.cancel()
             return
+        self.show_work()
+        self.thumb_timer.stop()
+        self.thumbnail_cancelled = False
         self.folder = path
+        self.populate([])
+        self.selected_folder.setText(str(path))
         self.recent("최근 작업 폴더", path)
-        self.run(lambda j: list(xmp.scan(path)), self.populate)
+        extensions = [None, xmp.RAW | {".dng"}, {".jpg", ".jpeg"}][filter_index]
+        self.run(lambda j: list(xmp.scan(path, recursive, j.check, extensions)), self.populate, "scan")
 
     def populate(self, paths):
+        self.strip.blockSignals(True)
         self.strip.clear()
         self.scene.clear()
         self.items = {}
         self.results.clear()
         self.paths = paths
         self.cache.clear()
+        self.thumb_attempted.clear()
         self.draw()
-        self.title.setText(f"사진 {len(paths)}장")
+        self.title.setText(f"사진 {len(paths)}장 · {self.folder}")
+        self.strip.setUpdatesEnabled(False)
         for p in paths:
             item = W.QListWidgetItem(p.name, self.strip)
             item.setToolTip(str(p))
             self.items[p] = item
+        self.strip.setUpdatesEnabled(True)
+        self.strip.blockSignals(False)
         if paths:
             self.strip.setCurrentRow(0)
+            self.visible_thumbs()
+
+    def resize_strip(self, index):
+        w, h = [(110, 78), (160, 112), (216, 152)][index]
+        self.strip.setIconSize(QSize(w, h))
+        self.strip.setGridSize(QSize(w + 20, h + 42))
+        self.strip.setFixedHeight(h + 58)
+        self.schedule_thumbs()
+
+    def schedule_thumbs(self, *_):
+        if self.paths and not self.thumbnail_cancelled:
+            self.thumb_timer.start()
+
+    def visible_thumbs(self):
+        if self.job or not self.paths or self.thumbnail_cancelled:
+            return
+        first = self.strip.indexAt(QPoint(4, 4)).row()
+        if first < 0:
+            first = max(0, self.strip.currentRow())
+        count = max(1, self.strip.viewport().width() // max(1, self.strip.gridSize().width()) + 2)
+        start, end = max(0, first - 3), min(len(self.paths), first + count + 3)
+        paths = [p for p in self.paths[start:end] if p not in self.thumb_attempted]
+        if paths:
             self.thumbs(paths)
 
     def thumbs(self, paths):
+        self.thumb_attempted.update(paths)
         self.run(
             lambda j: jobs.thumbnails(
-                j, paths, self.hw.plan["workers"], self.hw.plan["cache"] / 2
+                j, paths, min(self.hw.plan["workers"], 4), self.hw.plan["cache"] / 2
             ),
             kind="thumb",
         )
 
     def thumbnail(self, path, img, label):
-        item = self.items[path]
+        item = self.items.get(path)
+        if item is None:
+            return
         item.setIcon(G.QIcon(pixmap(img)))
         item.setToolTip(str(path) + "\n" + label)
 
@@ -406,6 +580,7 @@ class Window(W.QMainWindow):
 
     def preview(self):
         self.pending = self.current
+        self.schedule_thumbs()
         self.scene.clear()
         self.exif.clear()
         self.draw()
@@ -426,7 +601,8 @@ class Window(W.QMainWindow):
 
     def preview_done(self):
         if self.viewer.error:
-            self.title.setText(self.viewer.error)
+            if self.current:
+                self.title.setText(self.viewer.error)
         else:
             p, img, m = self.viewer.value
             self.cache[p] = (img, m)
@@ -487,20 +663,30 @@ class Window(W.QMainWindow):
     def predict(self, paths=None):
         if not self.db.current(self.s):
             return self.info("보정 스타일 학습으로 두 세션 이상 등록하세요.")
+        if not self.paths:
+            return self.info("먼저 작업할 RAW 사진 폴더를 불러오세요.")
         if not paths:
             self.reset()
         self.collect(paths or self.paths, "predict")
 
     def learn(self):
+        self.show_work()
         d = W.QFileDialog.getExistingDirectory(self, "한 촬영 세션의 RAW + XMP 폴더")
         if d:
+            path = Path(d)
+            if not path.name or path.parent == path:
+                return self.info("예식 하나의 폴더를 선택하세요. 디스크 전체는 학습하지 않습니다.")
             self.recent("학습 폴더", d)
+            recursive = self.recursive.isChecked()
             self.run(
-                lambda j: list(xmp.scan(Path(d))),
+                lambda j: list(xmp.scan(path, recursive, j.check, xmp.RAW)),
                 lambda paths: self.collect(paths, "learn"),
+                "scan",
             )
 
     def feedback(self):
+        if not self.paths:
+            return self.info("수정한 RAW와 XMP가 있는 폴더를 먼저 선택하세요.")
         self.collect(self.paths, "feedback")
 
     def collect(self, paths, kind):
@@ -692,7 +878,9 @@ class Window(W.QMainWindow):
             self.status.setText("실행 중인 작업이 끝난 뒤 종료하세요.")
             return
         self.timer.stop()
+        self.thumb_timer.stop()
         if self.sensor:
             self.sensor.wait()
         self.db.db.close()
         event.accept()
+

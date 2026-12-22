@@ -77,3 +77,15 @@ def test_defaults():
         "Shadows2012",
     }
     assert d["Exposure2012"][2:] == [-0.3, 0.3]
+
+
+
+def test_selected_folder_only(tmp_path):
+    child = tmp_path / "child"
+    child.mkdir()
+    (tmp_path / "top.jpg").touch()
+    (child / "nested.arw").touch()
+    (child / "nested.jpg").touch()
+    assert [p.name for p in xmp.scan(tmp_path, recursive=False)] == ["top.jpg"]
+    assert len(list(xmp.scan(tmp_path, recursive=True))) == 3
+    assert [p.name for p in xmp.scan(child, recursive=False, extensions=xmp.RAW)] == ["nested.arw"]
