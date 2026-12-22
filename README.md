@@ -1,4 +1,4 @@
-# 강남스냅 AI Lightroom Editor by 정광 v0.3.0
+# 강남스냅 AI Lightroom Editor by 정광 v0.3.1
 
 Windows x64용 오프라인 웨딩 RAW 보정 도구의 시험판. 사진별로 보정값을 추정해 XMP 사이드카를 저장하고 Lightroom Classic에서 최종 렌더링한다. Adobe 공식 제품이 아니다. 실제 고객 사진에 적용하기 전 복제 폴더에서 [검증 절차](docs/VALIDATION.md)를 진행한다. 인터넷, Adobe 계정, 외부 AI 서비스는 프로그램 실행에 필요하지 않다.
 
@@ -21,7 +21,7 @@ Windows x64용 오프라인 웨딩 RAW 보정 도구의 시험판. 사진별로 
 
 목표 환경은 Windows 10 22H2 또는 11, Intel/AMD x64, RAM 8GB 이상, 설치 여유 4GB 이상이다. GPU는 선택이며 DirectML에는 DirectX 12 및 호환 드라이버가 필요하다. 검증된 최소 사양은 아직 없다. Windows N은 Media Feature Pack이 필요할 수 있다. 필요 시 Microsoft Visual C++ 2015–2022 x64 재배포 패키지를 설치한다.
 
-개발 PC에 Python 3.12 x64와 Inno Setup 6.4 이상 6.x를 설치한다. 저장소 루트의 PowerShell에서 실행한다.
+개발 PC에 Git, Visual Studio 2022 C++ x64 빌드 도구, Python 3.12 x64와 Inno Setup 6.4 이상 6.x를 설치한다. 저장소 루트의 PowerShell에서 실행한다.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -32,17 +32,21 @@ python editor.py
 .\scripts\build.ps1
 ```
 
-최초 빌드는 Python NuGet과 PyPI에 연결한다. 새 빌드마다 이전 build/runtime 폴더를 다른 위치로 옮기고 시작한다. Windows 빌드 스크립트는 독립 Python 런타임으로 실행 검사 후 Inno Setup을 호출한다. Linux 교차 빌드는 Python 3.12와 uv 환경에서 python scripts/stage.py 후 makensis installer/setup.nsi를 실행한다. PyInstaller 단일 파일의 시작 지연과 DLL 수집 불확실성을 피하기 위해 설치 폴더에 독립 런타임을 배치한다. 최종 사용자는 Python을 설치하지 않는다. 설치 파일은 dist/Lightroom_AI_Editor_v0.3.0_Windows_x64_Setup.exe이다. GitHub Actions도 Windows 설치·실행·제거 검사를 정의한다. 빌드 전 [배포 조건](LICENSES.md)을 확인한다.
+최초 빌드는 Python NuGet과 PyPI에 연결한다. 새 빌드마다 이전 build/runtime 폴더를 다른 위치로 옮기고 시작한다. Windows 빌드 스크립트는 독립 Python 런타임으로 실행 검사 후 Inno Setup을 호출한다. v0.3.1부터 Windows 빌드는 고정된 LibRaw 소스를 Visual Studio C++로 빌드해야 한다. Linux 교차 빌드는 별도 Windows RAW 엔진 사전 빌드 없이는 지원하지 않는다. PyInstaller 단일 파일의 시작 지연과 DLL 수집 불확실성을 피하기 위해 설치 폴더에 독립 런타임을 배치한다. 최종 사용자는 Python을 설치하지 않는다. 설치 파일은 dist/Lightroom_AI_Editor_v0.3.1_Windows_x64_Setup.exe이다. GitHub Actions도 Windows 설치·실행·제거 검사를 정의한다. 빌드 전 [배포 조건](LICENSES.md)을 확인한다.
+
+## 최신 RAW 호환성 (v0.3.1)
+
+기존 rawpy/LibRaw 엔진에 더해 LibRaw 202611 이후의 고정 소스(2dba47617082c23ac149d4840457c468f0f5e632)를 별도 로컬 x64 프로세스로 사용한다. A7M5는 새 엔진 우선, 기존 카메라는 기존 엔진 우선이며 실패 시 새 엔진을 시도한다. ARW6 압축 및 HQ 디코더가 포함된다. RAW 데이터만 학습에 사용하며 내장 JPEG는 미리보기 전용이다. 기존 DB와 모델은 유지되고 특징 캐시만 갱신된다. 모든 펌웨어와 압축 모드의 실기 지원을 보장하지 않는다.
 
 ## 처리 원칙
 
-ARW, CR2, CR3, NEF, NRW는 LibRaw가 실제 디코딩한 경우에만 분석한다. DNG, JPG/JPEG, TIF/TIFF는 미리보기 전용이다. 내장 JPEG는 사진 선택을 돕는 용도다. 촬영 WB 배율을 Lightroom 켈빈 값으로 간주하지 않는다. Custom WB에서만 색온도와 색조를 학습한다. WB 수치가 바뀌면 Custom으로 저장한다. 누락값은 손실 계산에서 제외한다. 기본 자동 항목은 색온도·색조·하이라이트·어두운 영역이다. 노출은 꺼져 있고 활성화 시 기본 절대 범위는 ±0.30 EV다. 비활성 항목은 기존 값을 유지한다.
+ARW, CR2, CR3, NEF, NRW, RAF는 LibRaw가 실제 디코딩한 경우에만 분석한다. DNG, JPG/JPEG, TIF/TIFF는 미리보기 전용이다. 내장 JPEG는 사진 선택을 돕는 용도다. 촬영 WB 배율을 Lightroom 켈빈 값으로 간주하지 않는다. Custom WB에서만 색온도와 색조를 학습한다. WB 수치가 바뀌면 Custom으로 저장한다. 누락값은 손실 계산에서 제외한다. 기본 자동 항목은 색온도·색조·하이라이트·어두운 영역이다. 노출은 꺼져 있고 활성화 시 기본 절대 범위는 ±0.30 EV다. 비활성 항목은 기존 값을 유지한다.
 
 23개 특징과 PyTorch 선형 회귀를 사용한다. RGB 통계와 명암 분위수, 클리핑·암부 비율, 카메라 식별 특징, 촬영 WB·ISO·셔터·조리개·플래시를 사용한다. 기종·플래시 상태가 같고 12초 이내이며 색 분포가 가까운 경우 직전 사진의 WB와 색감 예측을 20% 반영한다. 확인 표시는 표본 수·분포·조명·오차에 따른 규칙이다. 웨딩 장면·피부·드레스 인식이나 카메라 간 색 보정은 검증되지 않았다.
 
 
 
-## 배포용 AI 모델 (v0.3.0)
+## 배포용 AI 모델 (v0.3.0 이후)
 
 AI 학습 데이터 관리 → 배포용 AI 내보내기에서 활성 모델을 .lraimodel 파일로 저장한다. 모델 가중치와 보정 설정, 검증 통계만 포함하며 원본 사진, XMP, 개별 학습 특징 또는 촬영 기록은 포함하지 않는다. 다른 PC에서 배포용 AI 가져오기를 실행하면 다시 학습하지 않고 자동 보정할 수 있다. 배포 모델은 자동 보정 전용이다. 재학습은 전체 .lraibackup을 가져와 원래 검증 자료를 유지한다.
 

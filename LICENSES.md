@@ -17,3 +17,6 @@
 현재 산출물은 사내 검증용 후보 빌드다. Microsoft DirectML 및 VC 런타임 재배포 권한, Qt와 LibRaw 등의 정확한 대응 소스 및 고지 제공 의무, 코덱과 의존 라이브러리별 배포 조건을 모두 확인한 후 외부 배포해야 한다. 상용 배포 승인을 의미하지 않는다. CUDA, ROCm, torch-directml은 포함하지 않는다.
 
 검증용 Canon 파일은 rawpy 공개 테스트 자료(https://github.com/letmaik/rawpy/tree/main/test, 원출처 rawsamples.ch, CC BY-NC-SA 4.0)로 로컬에서만 사용하며 프로그램이나 저장소로 재배포하지 않는다.
+
+
+v0.3.1의 별도 RAW 엔진은 LibRaw의 고정 커밋 https://github.com/LibRaw/LibRaw/tree/2dba47617082c23ac149d4840457c468f0f5e632 에서 빌드한 교체 가능한 DLL에 동적 연결한다. 원본 소스 ZIP, COPYRIGHT, LICENSE.CDDL, LICENSE.LGPL을 runtime/raw-engine에 함께 저장하며 라이브러리 소스 수정은 하지 않는다. 브리지 소스는 native/raw_decode.cpp에 있다. CI에서 사용하는 공개 테스트 RAW는 빌드나 고객 데이터에 포함하지 않는다.

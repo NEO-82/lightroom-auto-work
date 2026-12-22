@@ -80,6 +80,15 @@ if os.getenv("LRAI_DEPLOY_MODEL"):
     model_path = Path(os.environ["LRAI_DEPLOY_MODEL"]).resolve()
     read(model_path)
     shutil.copy2(model_path, out / "deployment-style.lraimodel")
+# Require the newer decoder in every v0.3.1 installer.
+native = base / "build" / "raw-engine"
+from src.raw_engine import REVISION
+if not (native / "revision.txt").is_file() or (native / "revision.txt").read_text().strip() != REVISION:
+    raise SystemExit("Build the pinned Windows RAW engine before staging")
+for name in ["raw_decode.exe", "libraw.dll", "LibRaw-source.zip", "COPYRIGHT", "LICENSE.CDDL", "LICENSE.LGPL"]:
+    if not (native / name).is_file():
+        raise SystemExit("Missing RAW engine file: " + name)
+shutil.copytree(native, out / "raw-engine")
 for f in ["editor.py", "README.md", "LICENSES.md"]:
     shutil.copy2(base / f, out)
 # Only the offline application's Python modules belong in the installer.

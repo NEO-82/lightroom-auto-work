@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import xmp
 from .hardware import graph
-from .photos import VERSION
+from .photos import VERSION, CACHE_REVISION
 
 
 def encode(obj):
@@ -307,6 +307,7 @@ def signature(path):
     st = path.stat()
     return hashlib.sha256(
         encode(
-            [str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, VERSION]
+            [str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, VERSION, CACHE_REVISION]
         ).encode()
     ).hexdigest()
+

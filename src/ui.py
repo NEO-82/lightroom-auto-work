@@ -67,7 +67,7 @@ def heading(text):
 class Window(W.QMainWindow):
     def __init__(self, folder=None):
         super().__init__()
-        self.setWindowTitle(APP_NAME + "   /   " + APP_VERSION)
+        self.setWindowTitle(APP_VERSION)
         icon = G.QPixmap()
         icon.loadFromData(ICON_PNG, "PNG")
         self.setWindowIcon(G.QIcon(icon))
@@ -335,6 +335,7 @@ class Window(W.QMainWindow):
         root.addWidget(button("← 홈", self.show_home), 0, Qt.AlignLeft)
         root.addStretch()
         content = W.QWidget()
+        content.setMinimumWidth(520)
         content.setMaximumWidth(760)
         layout = W.QVBoxLayout(content)
         layout.setSpacing(14)
@@ -371,6 +372,8 @@ class Window(W.QMainWindow):
         self.workflow_start.setMinimumHeight(48)
         layout.addWidget(self.workflow_start)
         self.workflow_progress = W.QProgressBar()
+        self.workflow_progress.setMinimumHeight(24)
+        self.workflow_progress.setStyleSheet("QProgressBar {height:24px;text-align:center;}")
         layout.addWidget(self.workflow_progress)
         self.workflow_status = W.QLabel("대기 중")
         self.workflow_status.setWordWrap(True)
@@ -757,9 +760,19 @@ class Window(W.QMainWindow):
 
     def show_errors(self):
         errors = self.job.failed if self.job else self.errors
-        self.info(
-            "\n".join(f"{p} · {e}" for p, e in list(errors.items())[:20]) or "오류 없음"
-        )
+        if not errors:
+            return self.info("오류 없음")
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle(f"오류 보기 · {len(errors)}장")
+        dialog.resize(820, 540)
+        layout = W.QVBoxLayout(dialog)
+        report = W.QPlainTextEdit()
+        report.setReadOnly(True)
+        report.setPlainText("\n\n".join(f"{p}\n{e}" for p, e in errors.items()))
+        layout.addWidget(report)
+        row(layout, button("전체 복사", lambda: W.QApplication.clipboard().setText(report.toPlainText())),
+            button("닫기", dialog.accept))
+        dialog.exec()
 
     def retry_failed(self):
         paths = list(self.errors)
@@ -988,9 +1001,18 @@ class Window(W.QMainWindow):
 
     def enroll(self, rows, kind):
         if not rows:
-            return self.info(
-                "해당하는 RAW + XMP 쌍이 없습니다. 오류 보기도 확인하세요."
-            )
+            if self.errors:
+                raw_errors = sum("RAW 해석 실패" in str(e) or "RAW 엔진" in str(e) for e in self.errors.values())
+                msg = (
+                    f"학습 가능한 사진 0장 · RAW 해석 실패 {raw_errors}장 · 기타 오류 {len(self.errors) - raw_errors}장.\n"
+                    "XMP를 다시 저장하기 전에 오류 보기에서 실패 원인을 확인하세요."
+                )
+            else:
+                msg = "새로 등록할 보정 RAW + XMP가 없습니다. 이미 학습한 사진은 제외됩니다."
+            self.workflow_status.setText(msg)
+            return self.info(msg)
+        if self.errors:
+            self.info(f"학습 가능 {len(rows)}장 · 실패 {len(self.errors)}장. 실패한 사진은 제외합니다. 오류 보기에서 확인하세요.")
         if kind == "feedback":
             rows = dlg.approve(self, rows)
         if not rows:

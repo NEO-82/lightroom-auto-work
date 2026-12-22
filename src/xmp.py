@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lxml import etree as xml
 
-RAW = {".arw", ".cr2", ".cr3", ".nef", ".nrw"}
+RAW = {".arw", ".cr2", ".cr3", ".nef", ".nrw", ".raf"}
 VIEW = {".dng", ".jpg", ".jpeg", ".tiff", ".tif"}
 CRS = "http://ns.adobe.com/camera-raw-settings/1.0/"
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
