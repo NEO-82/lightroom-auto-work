@@ -47,3 +47,6 @@ models/
 *.pem
 *.pfx
 *.key
+
+
+*.lraimodel

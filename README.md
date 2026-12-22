@@ -1,4 +1,4 @@
-# Lightroom AI Editor v0.2.0
+# 강남스냅 AI Lightroom Editor by 정광 v0.3.0
 
 Windows x64용 오프라인 웨딩 RAW 보정 도구의 시험판. 사진별로 보정값을 추정해 XMP 사이드카를 저장하고 Lightroom Classic에서 최종 렌더링한다. Adobe 공식 제품이 아니다. 실제 고객 사진에 적용하기 전 복제 폴더에서 [검증 절차](docs/VALIDATION.md)를 진행한다. 인터넷, Adobe 계정, 외부 AI 서비스는 프로그램 실행에 필요하지 않다.
 
@@ -32,7 +32,7 @@ python editor.py
 .\scripts\build.ps1
 ```
 
-최초 빌드는 Python NuGet과 PyPI에 연결한다. 새 빌드마다 이전 build/runtime 폴더를 다른 위치로 옮기고 시작한다. Windows 빌드 스크립트는 독립 Python 런타임으로 실행 검사 후 Inno Setup을 호출한다. Linux 교차 빌드는 Python 3.12와 uv 환경에서 python scripts/stage.py 후 makensis installer/setup.nsi를 실행한다. PyInstaller 단일 파일의 시작 지연과 DLL 수집 불확실성을 피하기 위해 설치 폴더에 독립 런타임을 배치한다. 최종 사용자는 Python을 설치하지 않는다. 설치 파일은 dist/Lightroom_AI_Editor_v0.2.0_Windows_x64_Setup.exe이다. GitHub Actions도 Windows 설치·실행·제거 검사를 정의한다. 빌드 전 [배포 조건](LICENSES.md)을 확인한다.
+최초 빌드는 Python NuGet과 PyPI에 연결한다. 새 빌드마다 이전 build/runtime 폴더를 다른 위치로 옮기고 시작한다. Windows 빌드 스크립트는 독립 Python 런타임으로 실행 검사 후 Inno Setup을 호출한다. Linux 교차 빌드는 Python 3.12와 uv 환경에서 python scripts/stage.py 후 makensis installer/setup.nsi를 실행한다. PyInstaller 단일 파일의 시작 지연과 DLL 수집 불확실성을 피하기 위해 설치 폴더에 독립 런타임을 배치한다. 최종 사용자는 Python을 설치하지 않는다. 설치 파일은 dist/Lightroom_AI_Editor_v0.3.0_Windows_x64_Setup.exe이다. GitHub Actions도 Windows 설치·실행·제거 검사를 정의한다. 빌드 전 [배포 조건](LICENSES.md)을 확인한다.
 
 ## 처리 원칙
 
@@ -40,3 +40,10 @@ ARW, CR2, CR3, NEF, NRW는 LibRaw가 실제 디코딩한 경우에만 분석한�
 
 23개 특징과 PyTorch 선형 회귀를 사용한다. RGB 통계와 명암 분위수, 클리핑·암부 비율, 카메라 식별 특징, 촬영 WB·ISO·셔터·조리개·플래시를 사용한다. 기종·플래시 상태가 같고 12초 이내이며 색 분포가 가까운 경우 직전 사진의 WB와 색감 예측을 20% 반영한다. 확인 표시는 표본 수·분포·조명·오차에 따른 규칙이다. 웨딩 장면·피부·드레스 인식이나 카메라 간 색 보정은 검증되지 않았다.
 
+
+
+## 배포용 AI 모델 (v0.3.0)
+
+AI 학습 데이터 관리 → 배포용 AI 내보내기에서 활성 모델을 .lraimodel 파일로 저장한다. 모델 가중치와 보정 설정, 검증 통계만 포함하며 원본 사진, XMP, 개별 학습 특징 또는 촬영 기록은 포함하지 않는다. 다른 PC에서 배포용 AI 가져오기를 실행하면 다시 학습하지 않고 자동 보정할 수 있다. 배포 모델은 자동 보정 전용이다. 재학습은 전체 .lraibackup을 가져와 원래 검증 자료를 유지한다.
+
+전용 설치 파일: 신뢰할 수 있는 로컬 Windows 빌드 환경에서 `$env:LRAI_DEPLOY_MODEL = "D:\private\GangnamSnap.lraimodel"` 환경 변수를 설정한 후 정상적인 빌드 절차를 실행한다. 선택한 .lraimodel 파일이 검증되어 설치 파일에 포함되고 초기 실행 시 별도 스타일로 자동 등록된다. 기존 스타일은 덮어쓰지 않으며 같은 파일은 중복 등록되지 않는다. 공개 GitHub CI에는 실제 학습 모델을 제공하지 않는다. 이 파일은 전용 PC나 승인받은 사내 배포 환경에만 보관한다.

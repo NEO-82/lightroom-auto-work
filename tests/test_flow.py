@@ -297,3 +297,45 @@ def test_folder_navigation_does_not_scan(tmp_path, monkeypatch):
     assert w.paths == [p / "top.jpg"]
     assert w.job is None and w.viewer is None
     w.close()
+
+
+def test_model_deployment_without_samples(tmp_path):
+    from src import distribution, learning
+    source_dir=tmp_path / "source"
+    source_dir.mkdir()
+    target_dir=tmp_path / "target"
+    target_dir.mkdir()
+    a=Store(source_dir)
+    hw=hardware.Hardware()
+    rows=[dict(id=str(i),x=[i*.01]*23,session=str(i//10),y={"Highlights2012":-8}) for i in range(20)]
+    a.add(1,rows)
+    m=learning.train(rows,None,hw,lambda *a: None)
+    a.save_model(1,m)
+    f=tmp_path/"style.lraimodel"
+    distribution.export(a,1,f)
+    raw=f.read_text("utf8")
+    assert '"rows"' not in raw and '"records"' not in raw and '"held"' not in raw
+    b=Store(target_dir)
+    style=distribution.install(b,f)
+    assert b.current(style)==1 and not b.rows(style)
+    assert distribution.is_deployment(b,style)
+    assert distribution.install(b,f)==style
+    assert b.versions(style)[1]["w"]==m["w"] and b.config(style)==a.config(1)
+
+
+def test_mode_specific_ui(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM","offscreen")
+    from PySide6.QtWidgets import QApplication
+    from src.ui import Window
+    app=QApplication.instance() or QApplication([])
+    w=Window(tmp_path)
+    w.learn()
+    assert w.pages.currentWidget()==w.workflow_page
+    assert not w.workflow_start.isEnabled()
+    assert w.workflow_mode=="learn"
+    w.choose()
+    assert w.workflow_mode=="predict"
+    assert not w.workflow_start.isEnabled()
+    w.data_actions()
+    assert w.pages.currentWidget()==w.manage_page
+    w.close()
