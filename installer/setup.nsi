@@ -2,10 +2,10 @@
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
-Name "강남스냅 AI Lightroom Editor by 정광 0.3.1"
+Name "강남스냅 AI Lightroom Editor by 정광 0.3.2"
 Icon "..\build\runtime\gangnamsnap.ico"
 UninstallIcon "..\build\runtime\gangnamsnap.ico"
-OutFile "..\dist\Lightroom_AI_Editor_v0.3.1_Windows_x64_Setup.exe"
+OutFile "..\dist\Lightroom_AI_Editor_v0.3.2_Windows_x64_Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LightroomAIEditor"
 RequestExecutionLevel user
 SetCompressor zlib
@@ -32,7 +32,7 @@ Section
   CreateShortcut "$SMPROGRAMS\강남스냅 AI Lightroom Editor by 정광.lnk" "$INSTDIR\runtime\pythonw.exe" '-B -E -s "$INSTDIR\runtime\editor.py"' "$INSTDIR\runtime\gangnamsnap.ico" 0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "강남스냅 AI Lightroom Editor by 정광"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.1"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.2"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   ExecWait '"$INSTDIR\runtime\pythonw.exe" -B -E -s "$INSTDIR\runtime\editor.py" --probe' $0
   ${If} $0 != 0

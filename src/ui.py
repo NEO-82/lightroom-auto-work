@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QPoint
 from . import dialogs as dlg
 from . import jobs, photos, xmp, distribution
 from .branding import APP_NAME, APP_VERSION, ICON_PNG
+from .filmstrip import Filmstrip
 from .dialogs import button, confirm
 from .hardware import GB, Hardware, sensors
 from .store import Store, home
@@ -202,25 +203,24 @@ class Window(W.QMainWindow):
             button("맞춤", self.fit),
             button("+", lambda: self.view.scale(1.25, 1.25)),
         )
-        self.strip = W.QListWidget()
-        self.strip.setViewMode(W.QListView.IconMode)
-        self.strip.setMovement(W.QListView.Static)
-        self.strip.setWrapping(False)
-        self.strip.setFlow(W.QListView.LeftToRight)
-        self.strip.setHorizontalScrollMode(W.QAbstractItemView.ScrollPerPixel)
-        self.strip.setLayoutMode(W.QListView.Batched)
-        self.strip.setBatchSize(100)
-        self.strip.setUniformItemSizes(True)
-        self.strip.setGridSize(QSize(180, 154))
-        self.strip.setIconSize(QSize(160, 112))
-        self.strip.setFixedHeight(170)
+        self.strip = Filmstrip()
         self.strip.currentRowChanged.connect(self.preview)
         self.strip.horizontalScrollBar().valueChanged.connect(self.schedule_thumbs)
+        self.strip.itemChanged.connect(self.sync_current_save)
         self.thumb_size = W.QComboBox()
         self.thumb_size.addItems(["작게", "보통", "크게"])
         self.thumb_size.setCurrentIndex(1)
         self.thumb_size.currentIndexChanged.connect(self.resize_strip)
-        row(center, W.QLabel("썸네일 크기"), self.thumb_size)
+        self.current_save = W.QCheckBox("현재 사진 저장 선택")
+        self.current_save.setEnabled(False)
+        self.current_save.toggled.connect(self.toggle_current_save)
+        strip_controls = W.QHBoxLayout()
+        strip_controls.addWidget(W.QLabel("썸네일 크기"))
+        strip_controls.addWidget(self.thumb_size)
+        strip_controls.addSpacing(20)
+        strip_controls.addWidget(self.current_save)
+        strip_controls.addStretch()
+        center.addLayout(strip_controls)
         center.addWidget(self.strip)
         right = panel(split)
         self.details = right.parentWidget()
@@ -849,11 +849,22 @@ class Window(W.QMainWindow):
                 self.visible_thumbs()
 
     def resize_strip(self, index):
-        w, h = [(110, 78), (160, 112), (216, 152)][index]
-        self.strip.setIconSize(QSize(w, h))
-        self.strip.setGridSize(QSize(w + 20, h + 42))
-        self.strip.setFixedHeight(h + 58)
+        self.strip.set_thumbnail_size(index)
         self.schedule_thumbs()
+
+    def sync_current_save(self, *_):
+        item = self.strip.currentItem()
+        enabled = bool(item and self.results.get(self.current, {}).get("edits")
+                       and item.data(Qt.CheckStateRole) is not None)
+        self.current_save.blockSignals(True)
+        self.current_save.setEnabled(enabled)
+        self.current_save.setChecked(enabled and item.checkState() == Qt.Checked)
+        self.current_save.blockSignals(False)
+
+    def toggle_current_save(self, checked):
+        item = self.strip.currentItem()
+        if item and self.results.get(self.current, {}).get("edits") and item.data(Qt.CheckStateRole) is not None:
+            item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
 
     def schedule_thumbs(self, *_):
         if self.pages.currentIndex() == 0 and self.paths and not self.thumbnail_cancelled:
@@ -862,9 +873,7 @@ class Window(W.QMainWindow):
     def visible_thumbs(self):
         if self.pages.currentIndex() != 0 or self.job or not self.paths or self.thumbnail_cancelled:
             return
-        first = self.strip.indexAt(QPoint(4, 4)).row()
-        if first < 0:
-            first = max(0, self.strip.currentRow())
+        first = self.strip.first_visible_row()
         count = max(1, self.strip.viewport().width() // max(1, self.strip.gridSize().width()) + 2)
         start, end = max(0, first - 3), min(len(self.paths), first + count + 3)
         paths = [p for p in self.paths[start:end] if p not in self.thumb_attempted]
@@ -931,6 +940,7 @@ class Window(W.QMainWindow):
         self.view.fitInView(self.scene.sceneRect(), Qt.KeepAspectRatio)
 
     def draw(self):
+        self.sync_current_save()
         path = self.current
         result = self.results.get(path, {})
         edits = result.get("edits", {})
@@ -1067,7 +1077,7 @@ class Window(W.QMainWindow):
         ]
         if not rows:
             return self.info(
-                "저장할 사진을 썸네일에서 체크하세요. 확인 필요 사진은 기본 제외됩니다."
+                "저장할 사진을 썸네일에서 체크하거나 ‘현재 사진 저장 선택’을 누르세요. 확인 필요 사진은 기본 제외됩니다."
             )
         if confirm(
             self,

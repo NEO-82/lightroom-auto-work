@@ -260,7 +260,13 @@ def test_window_predict_save_undo(tmp_path, monkeypatch):
     assert w.results[path]["review"]
     w.save()
     assert not xmp.sidecar(path).exists()
-    w.items[path].setCheckState(ui.Qt.Checked)
+    assert w.current_save.isEnabled() and not w.current_save.isChecked()
+    w.current_save.click()
+    assert w.items[path].checkState() == ui.Qt.Checked
+    w.current_save.click()
+    assert w.items[path].checkState() == ui.Qt.Unchecked
+    w.current_save.click()
+    assert w.items[path].checkState() == ui.Qt.Checked
     w.save()
     wait()
     assert xmp.values(xmp.sidecar(path).read_bytes())["Highlights2012"] == -8
