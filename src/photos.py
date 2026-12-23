@@ -11,9 +11,12 @@ import rawpy
 from PIL import Image, ImageOps
 
 from .xmp import RAW
+from . import raw_engine
 
 cv2.setNumThreads(1)
 VERSION = 1
+# Different cache key, same 23-dimensional feature/model schema.
+CACHE_REVISION = 2
 
 
 def metadata(path):
@@ -85,15 +88,43 @@ def embedded(path, size):
         return best
 
 
-def decode(path, size=1600, preview=False):
+def decode_rawpy(path):
+    with path.open("rb") as f, rawpy.imread(f) as raw:
+        rgb = raw.postprocess(
+            half_size=True, use_camera_wb=True, no_auto_bright=True, output_bps=8
+        )
+        wb = list(raw.camera_whitebalance or [])[:3]
+    return rgb, wb
+
+
+def read_raw(path, camera=None):
+    # Some A7 V lossless files can be opened by the old engine with incorrect
+    # sensor crop. Prefer the newer decoder for this camera even if rawpy succeeds.
+    if camera is None and path.suffix.lower() == ".arw":
+        camera = metadata(path)["camera"]
+    newer_first = raw_engine.available() and "ILCE-7M5" in (camera or "").upper()
+    if newer_first:
+        return raw_engine.read(path)
+    try:
+        return decode_rawpy(path)
+    except rawpy.LibRawError as first:
+        if not raw_engine.available():
+            raise raw_engine.RawDecodeError(
+                "RAW 해석 실패: 지원되지 않는 기종·압축 형식 또는 손상된 파일 (" + str(first) + ")"
+            ) from first
+        try:
+            return raw_engine.read(path)
+        except raw_engine.RawDecodeError as second:
+            raise raw_engine.RawDecodeError(
+                "RAW 해석 실패: 지원되지 않는 기종·압축 형식 또는 손상된 파일. " + str(second)
+            ) from second
+
+
+def decode(path, size=1600, preview=False, camera=None):
     if path.suffix.lower() not in RAW | {".dng"}:
         return raster(path, size), {}, "미리보기 전용"
     try:
-        with path.open("rb") as f, rawpy.imread(f) as raw:
-            rgb = raw.postprocess(
-                half_size=True, use_camera_wb=True, no_auto_bright=True, output_bps=8
-            )
-            wb = list(raw.camera_whitebalance or [])[:3]
+        rgb, wb = read_raw(path, camera)
         return (
             scaled(rgb, size),
             {"wb": wb},
@@ -114,8 +145,9 @@ def analyze(path):
         raise ValueError("미리보기 전용")
     with path.open("rb") as f:
         key = hashlib.file_digest(f, "sha256").hexdigest()
-    rgb, m, _ = decode(path, 384)
-    m.update(metadata(path))
+    exif = metadata(path)
+    rgb, m, _ = decode(path, 384, camera=exif["camera"])
+    m.update(exif)
     a = rgb.astype(np.float32) / 255
     y = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
     vec = [
@@ -157,3 +189,4 @@ def simulate(rgb, edits):
         / 100
     )
     return (a.clip(0, 1) * 255).astype("uint8")
+

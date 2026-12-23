@@ -3,12 +3,14 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
+from functools import wraps
 import zipfile
 from pathlib import Path
 
 from . import xmp
 from .hardware import graph
-from .photos import VERSION
+from .photos import VERSION, CACHE_REVISION
 
 
 def encode(obj):
@@ -27,11 +29,24 @@ def home():
     return folder
 
 
+def serialized(fn):
+    @wraps(fn)
+    def call(self, *args, **kwargs):
+        with self.lock:
+            return fn(self, *args, **kwargs)
+    return call
+
+
 class Store:
     def __init__(self, folder):
         self.folder = folder
+        # All operations sharing this connection hold the same reentrant lock
+        # through execute, cursor consumption, and commit/rollback. RAW analysis
+        # itself stays parallel and never holds this lock.
+        self.lock = threading.RLock()
         self.db = sqlite3.connect(
-            folder / "editor.sqlite", timeout=15, check_same_thread=False
+            folder / "editor.sqlite", timeout=15, check_same_thread=False,
+            cached_statements=0,
         )
         if self.db.execute("pragma user_version").fetchone()[0] not in (0, 1):
             raise ValueError("DB 버전 불일치")
@@ -49,9 +64,11 @@ class Store:
         if not self.styles():
             self.create("개인 스타일")
 
+    @serialized
     def styles(self):
         return dict(self.db.execute("select id,name from style order by id"))
 
+    @serialized
     def create(self, name):
         if not name.strip():
             raise ValueError("이름이 필요합니다")
@@ -61,40 +78,47 @@ class Store:
                 (name.strip(), encode(xmp.defaults())),
             ).lastrowid
 
+    @serialized
     def rename(self, s, name):
         if not name.strip():
             raise ValueError("빈 이름")
         with self.db:
             self.db.execute("update style set name=? where id=?", (name.strip(), s))
 
+    @serialized
     def delete(self, s):
         if len(self.styles()) <= 1:
             raise ValueError("스타일 하나는 남겨주세요")
         with self.db:
             self.db.execute("delete from style where id=?", (s,))
 
+    @serialized
     def config(self, s):
         return json.loads(
             self.db.execute("select config from style where id=?", (s,)).fetchone()[0]
         )
 
+    @serialized
     def configure(self, s, config):
         validate_config(config)
         with self.db:
             self.db.execute("update style set config=? where id=?", (encode(config), s))
 
+    @serialized
     def get(self, table, key, default=None):
         row = self.db.execute(
             f"select data from {table} where key=?", (key,)
         ).fetchone()
         return json.loads(row[0]) if row else default
 
+    @serialized
     def put(self, table, key, data):
         with self.db:
             self.db.execute(
                 f"insert or replace into {table} values(?,?)", (key, encode(data))
             )
 
+    @serialized
     def rows(self, s):
         return [
             json.loads(r[0])
@@ -103,6 +127,7 @@ class Store:
             )
         ]
 
+    @serialized
     def add(self, s, rows):
         with self.db:
             for r in rows:
@@ -116,6 +141,7 @@ class Store:
                     (s, r["id"], encode(r)),
                 )
 
+    @serialized
     def versions(self, s):
         return {
             v: json.loads(data)
@@ -124,17 +150,20 @@ class Store:
             )
         }
 
+    @serialized
     def current(self, s):
         return self.db.execute("select active from style where id=?", (s,)).fetchone()[
             0
         ]
 
+    @serialized
     def activate(self, s, v):
         if v not in self.versions(s):
             raise ValueError("모델 없음")
         with self.db:
             self.db.execute("update style set active=? where id=?", (v, s))
 
+    @serialized
     def save_model(self, s, m):
         v = len(self.versions(s)) + 1
         with self.db:
@@ -143,12 +172,20 @@ class Store:
                 self.db.execute("update style set active=? where id=?", (v, s))
         return v
 
+    @serialized
     def record(self, s, key):
         r = self.db.execute(
             "select data from record where s=? and key=?", (s, key)
         ).fetchone()
         return json.loads(r[0]) if r else None
 
+    @serialized
+    def has_record(self, key):
+        return self.db.execute(
+            "select 1 from record where key=?", (key,)
+        ).fetchone() is not None
+
+    @serialized
     def apply(self, s, row, batch, indexes=None):
         path = xmp.sidecar(row["path"], indexes)
         old = xmp.read(path)
@@ -170,6 +207,7 @@ class Store:
             )
             self.db.execute("update history set done=1 where id=?", (i,))
 
+    @serialized
     def undo(self):
         latest = self.db.execute(
             "select batch from history where done>=0 order by id desc limit 1"
@@ -206,6 +244,7 @@ class Store:
                 errors.append(f"{p}: {e}")
         return count, errors
 
+    @serialized
     def export(self, s):
         return dict(
             name=self.styles()[s],
@@ -218,6 +257,7 @@ class Store:
             ),
         )
 
+    @serialized
     def import_style(self, d, name):
         validate_config(d["config"])
         if d["active"] is not None and not 1 <= d["active"] <= len(d["models"]):
@@ -236,6 +276,7 @@ class Store:
             )
         return s
 
+    @serialized
     def backup(self, path, ids=None, raws=()):
         if path.suffix.lower() != ".lraibackup" or path.exists():
             raise ValueError("새 .lraibackup 이름을 선택하세요")
@@ -269,6 +310,7 @@ class Store:
         finally:
             tmp.unlink(missing_ok=True)
 
+    @serialized
     def restore(self, path):
         with zipfile.ZipFile(path) as z:
             if z.testzip() is not None:
@@ -307,6 +349,7 @@ def signature(path):
     st = path.stat()
     return hashlib.sha256(
         encode(
-            [str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, VERSION]
+            [str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, VERSION, CACHE_REVISION]
         ).encode()
     ).hexdigest()
+

@@ -1,4 +1,6 @@
 import threading
+import sqlite3
+import time
 import uuid
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 
@@ -6,6 +8,26 @@ from PySide6.QtCore import QThread, Signal
 
 from . import learning, photos, xmp
 from .store import signature
+
+
+def error_message(exc):
+    if isinstance(exc, sqlite3.Error):
+        label = getattr(exc, "sqlite_errorname", type(exc).__name__)
+        return f"내부 데이터베이스 처리 오류 ({label}) · {exc}. 원본 사진 삭제 금지; 실패 사진을 다시 처리하세요."
+    return str(exc) or type(exc).__name__
+
+
+def cache_retry(job, fn, *args):
+    # Only retry idempotent cache operations; never replay XMP writes.
+    for attempt in range(2):
+        job.check()
+        try:
+            return fn(*args)
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if attempt or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            time.sleep(0.1)
 
 
 class Job(QThread):
@@ -42,7 +64,7 @@ class Job(QThread):
         except CancelledError:
             self.cancelled = True
         except Exception as e:
-            self.error = str(e) or type(e).__name__
+            self.error = error_message(e)
 
 
 def thumbnail(path, size=112):
@@ -67,7 +89,7 @@ def pooled(job, paths, workers, fn, name):
                 try:
                     value = f.result()
                 except Exception as e:
-                    job.failed[path] = str(e) or type(e).__name__
+                    job.failed[path] = error_message(e)
                 else:
                     yield path, value
                 job.tick(name, n, len(paths))
@@ -87,19 +109,21 @@ def collect(job, paths, db, hw, s, kind):
 
     def feature(path):
         key = signature(path)
-        data = db.get("cache", key)
-        if data is None:
+        data = cache_retry(job, db.get, "cache", key)
+        cached = data is not None
+        if not cached:
             data = photos.analyze(path)
         if signature(path) != key:
             raise ValueError("분석 중 원본 변경")
-        return key, data
+        return key, data, cached
 
     files = [p for p in paths if p.suffix.lower() in xmp.RAW]
-    for path, (key, data) in pooled(
+    for path, (key, data, cached) in pooled(
         job, files, hw.plan["workers"], feature, "RAW 분석"
     ):
         try:
-            db.put("cache", key, data)
+            if not cached:
+                cache_retry(job, db.put, "cache", key, data)
             side = xmp.sidecar(path, indexes)
             raw = xmp.read(side)
             before = xmp.values(raw)
@@ -120,15 +144,13 @@ def collect(job, paths, db, hw, s, kind):
             if kind == "feedback":
                 if not rec:
                     continue
-            elif db.db.execute(
-                "select 1 from record where key=?", (data["id"],)
-            ).fetchone():
+            elif db.has_record(data["id"]):
                 continue
             rows.append(
                 dict(data, path=path, y=before, ai=rec["generated"] if rec else None)
             )
         except Exception as e:
-            job.failed[path] = str(e)
+            job.failed[path] = error_message(e)
     if kind == "predict":
         model = db.versions(s).get(db.current(s))
         if not model:
@@ -150,7 +172,7 @@ def save(job, db, s, rows):
                 raise ValueError("원본 변경 감지")
             db.apply(s, row, batch, indexes)
         except Exception as e:
-            job.failed[row["path"]] = str(e)
+            job.failed[row["path"]] = error_message(e)
         else:
             job.result.emit(row["path"])
         job.tick("XMP 저장", n, len(rows))

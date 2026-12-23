@@ -1,6 +1,8 @@
 """Stage a self-contained x64 application on Windows or Linux with uv."""
 
 import hashlib
+import os
+from io import BytesIO
 import shutil
 import subprocess
 import sys
@@ -65,6 +67,32 @@ for f in site.rglob("*.lib"):
 for f in (site / "PySide6").glob("*140*.dll"):
     if not (out / f.name).exists():
         shutil.copy2(f, out)
+# Generate the installer and shortcut icon from the original source asset.
+sys.path.insert(0, str(base))
+from src.branding import ICON_PNG
+from PIL import Image
+with Image.open(BytesIO(ICON_PNG)) as icon:
+    icon.save(out / "gangnamsnap.ico", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
+# A private branded build may embed a model-only package, never photos or samples.
+# The public CI is deliberately not supplied such a package.
+if os.getenv("LRAI_DEPLOY_MODEL"):
+    from src.distribution import read
+    model_path = Path(os.environ["LRAI_DEPLOY_MODEL"]).resolve()
+    read(model_path)
+    shutil.copy2(model_path, out / "deployment-style.lraimodel")
+# Require the newer decoder in every v0.3.1 installer.
+native = base / "build" / "raw-engine"
+from src.raw_engine import REVISION
+if not (native / "revision.txt").is_file() or (native / "revision.txt").read_text().strip() != REVISION:
+    raise SystemExit("Build the pinned Windows RAW engine before staging")
+for name in ["raw_decode.exe", "libraw.dll", "LibRaw-source.zip", "COPYRIGHT", "LICENSE.CDDL", "LICENSE.LGPL"]:
+    if not (native / name).is_file():
+        raise SystemExit("Missing RAW engine file: " + name)
+shutil.copytree(native, out / "raw-engine")
+for name in ("Info.lua", "Match.lua"):
+    plugin = out / "GangnamSnap.lrplugin"
+    plugin.mkdir(exist_ok=True)
+    shutil.copy2(base / "GangnamSnap.lrplugin" / name, plugin / name)
 for f in ["editor.py", "README.md", "LICENSES.md"]:
     shutil.copy2(base / f, out)
 # Only the offline application's Python modules belong in the installer.
@@ -83,3 +111,4 @@ for f in [
 ]:
     if not (out / f).is_file():
         raise SystemExit("Missing " + f)
+

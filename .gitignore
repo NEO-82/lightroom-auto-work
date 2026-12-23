@@ -24,6 +24,7 @@ data/
 cache/
 models/
 **/*.[aA][rR][wW]
+**/*.[rR][aA][fF]
 **/*.[cC][rR][23]
 **/*.[nN][eE][fF]
 **/*.[nN][rR][wW]
@@ -47,3 +48,6 @@ models/
 *.pem
 *.pfx
 *.key
+
+
+*.lraimodel

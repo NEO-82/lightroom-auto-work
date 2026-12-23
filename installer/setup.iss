@@ -1,6 +1,8 @@
-[Setup]
+﻿[Setup]
 AppId=LightroomAIEditor
-AppName=Lightroom AI Editor
+AppName=강남스냅 AI Lightroom Editor by 정광
+SetupIconFile=..\build\runtime\gangnamsnap.ico
+UninstallDisplayIcon={app}\runtime\gangnamsnap.ico
 AppVersion={#ReleaseVersion}
 DefaultDirName={localappdata}\Programs\LightroomAIEditor
 PrivilegesRequired=lowest
@@ -19,8 +21,9 @@ WizardStyle=modern
 Source: "..\build\runtime\*"; DestDir: "{app}\runtime"; Flags: recursesubdirs ignoreversion
 
 [Icons]
-Name: "{userdesktop}\Lightroom AI Editor"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"
-Name: "{userprograms}\Lightroom AI Editor"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"
+Name: "{userdesktop}\강남스냅 AI Lightroom Editor by 정광"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"; IconFilename: "{app}\runtime\gangnamsnap.ico"; AppUserModelID: "GangnamSnap.AILightroomEditor"
+Name: "{userprograms}\강남스냅 AI Lightroom Editor by 정광"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"; IconFilename: "{app}\runtime\gangnamsnap.ico"; AppUserModelID: "GangnamSnap.AILightroomEditor"
 
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"" --probe"; Flags: waituntilterminated
+

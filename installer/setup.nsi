@@ -1,9 +1,11 @@
-Unicode True
+﻿Unicode True
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
-Name "Lightroom AI Editor 0.2.0"
-OutFile "..\dist\Lightroom_AI_Editor_v0.2.0_Windows_x64_Setup.exe"
+Name "강남스냅 AI Lightroom Editor by 정광 0.4.1"
+Icon "..\build\runtime\gangnamsnap.ico"
+UninstallIcon "..\build\runtime\gangnamsnap.ico"
+OutFile "..\dist\Lightroom_AI_Editor_v0.4.1_Windows_x64_Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LightroomAIEditor"
 RequestExecutionLevel user
 SetCompressor zlib
@@ -26,11 +28,11 @@ FunctionEnd
 Section
   SetOutPath "$INSTDIR\runtime"
   File /r "..\build\runtime\*"
-  CreateShortcut "$DESKTOP\Lightroom AI Editor.lnk" "$INSTDIR\runtime\pythonw.exe" '-B -E -s "$INSTDIR\runtime\editor.py"'
-  CreateShortcut "$SMPROGRAMS\Lightroom AI Editor.lnk" "$INSTDIR\runtime\pythonw.exe" '-B -E -s "$INSTDIR\runtime\editor.py"'
+  CreateShortcut "$DESKTOP\강남스냅 AI Lightroom Editor by 정광.lnk" "$INSTDIR\runtime\pythonw.exe" '-B -E -s "$INSTDIR\runtime\editor.py"' "$INSTDIR\runtime\gangnamsnap.ico" 0
+  CreateShortcut "$SMPROGRAMS\강남스냅 AI Lightroom Editor by 정광.lnk" "$INSTDIR\runtime\pythonw.exe" '-B -E -s "$INSTDIR\runtime\editor.py"' "$INSTDIR\runtime\gangnamsnap.ico" 0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "${KEY}" "DisplayName" "Lightroom AI Editor"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "강남스냅 AI Lightroom Editor by 정광"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.4.1"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   ExecWait '"$INSTDIR\runtime\pythonw.exe" -B -E -s "$INSTDIR\runtime\editor.py" --probe' $0
   ${If} $0 != 0
@@ -39,8 +41,8 @@ Section
 SectionEnd
 
 Section "Uninstall"
-  Delete "$DESKTOP\Lightroom AI Editor.lnk"
-  Delete "$SMPROGRAMS\Lightroom AI Editor.lnk"
+  Delete "$DESKTOP\강남스냅 AI Lightroom Editor by 정광.lnk"
+  Delete "$SMPROGRAMS\강남스냅 AI Lightroom Editor by 정광.lnk"
   DeleteRegKey HKCU "${KEY}"
   RMDir /r "$INSTDIR\runtime"
   Delete "$INSTDIR\Uninstall.exe"
