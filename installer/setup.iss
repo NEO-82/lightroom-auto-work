@@ -21,8 +21,8 @@ WizardStyle=modern
 Source: "..\build\runtime\*"; DestDir: "{app}\runtime"; Flags: recursesubdirs ignoreversion
 
 [Icons]
-Name: "{userdesktop}\강남스냅 AI Lightroom Editor by 정광"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"; IconFilename: "{app}\runtime\gangnamsnap.ico"
-Name: "{userprograms}\강남스냅 AI Lightroom Editor by 정광"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"; IconFilename: "{app}\runtime\gangnamsnap.ico"
+Name: "{userdesktop}\강남스냅 AI Lightroom Editor by 정광"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"; IconFilename: "{app}\runtime\gangnamsnap.ico"; AppUserModelID: "GangnamSnap.AILightroomEditor"
+Name: "{userprograms}\강남스냅 AI Lightroom Editor by 정광"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"""; WorkingDir: "{app}\runtime"; IconFilename: "{app}\runtime\gangnamsnap.ico"; AppUserModelID: "GangnamSnap.AILightroomEditor"
 
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B -E -s ""{app}\runtime\editor.py"" --probe"; Flags: waituntilterminated

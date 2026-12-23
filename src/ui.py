@@ -310,6 +310,7 @@ class Window(W.QMainWindow):
         self.home_status = W.QLabel()
         layout.addWidget(self.home_status, 0, Qt.AlignHCenter)
         for title, desc, fn in [
+            ("기준 사진 보정  ·  Lightroom Classic", "기준 사진 1장과 비교해 가상 복사본 1~30장 보정", self.open_reference),
             ("내 보정 스타일 학습하기", "Lightroom에서 저장한 RAW + XMP로 나만의 AI 만들기", self.learn),
             ("새로운 사진 자동 보정하기", "사진 폴더 선택 → AI 보정 → 결과 검토 → XMP 저장", self.choose),
             ("AI 추가 학습하기", "수정한 XMP를 다시 불러와 기존 스타일 개선", self.choose_feedback),
@@ -323,6 +324,13 @@ class Window(W.QMainWindow):
         layout.addStretch()
         self.home_page = page
         self.pages.addWidget(page)
+
+    def open_reference(self):
+        if not self.job:
+            from .reference_ui import ReferenceDialog
+            dialog = ReferenceDialog(self)
+            dialog.exec()
+            dialog.deleteLater()
 
     def show_home(self):
         if self.job:

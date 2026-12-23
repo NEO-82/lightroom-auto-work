@@ -89,6 +89,10 @@ for name in ["raw_decode.exe", "libraw.dll", "LibRaw-source.zip", "COPYRIGHT", "
     if not (native / name).is_file():
         raise SystemExit("Missing RAW engine file: " + name)
 shutil.copytree(native, out / "raw-engine")
+for name in ("Info.lua", "Match.lua"):
+    plugin = out / "GangnamSnap.lrplugin"
+    plugin.mkdir(exist_ok=True)
+    shutil.copy2(base / "GangnamSnap.lrplugin" / name, plugin / name)
 for f in ["editor.py", "README.md", "LICENSES.md"]:
     shutil.copy2(base / f, out)
 # Only the offline application's Python modules belong in the installer.
