@@ -80,7 +80,7 @@ def install(store, path):
     while name in store.styles().values():
         name+=" · 새 버전"
     model=dict(data["model"],accepted=True,deployment_only=True)
-    with store.db:
+    with store.lock, store.db:
         s=store.import_style(dict(config=data["config"],active=1,rows=[],models=[model],records={}),name)
         store.put("pref","deployment:"+token,s)
         store.put("pref","deployment-only:"+str(s),True)

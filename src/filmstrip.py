@@ -70,6 +70,8 @@ class FilmstripDelegate(W.QStyledItemDelegate):
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
+        if not self.view.save_selection_enabled:
+            return False
         state = index.data(C.Qt.CheckStateRole)
         flags = index.flags()
         if state is None or not (flags & C.Qt.ItemIsEnabled and flags & C.Qt.ItemIsUserCheckable):
@@ -93,6 +95,7 @@ class Filmstrip(W.QListWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.save_selection_enabled = True
         self.setViewMode(W.QListView.IconMode)
         self.setMovement(W.QListView.Static)
         self.setWrapping(False)

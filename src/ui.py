@@ -206,7 +206,7 @@ class Window(W.QMainWindow):
         self.strip = Filmstrip()
         self.strip.currentRowChanged.connect(self.preview)
         self.strip.horizontalScrollBar().valueChanged.connect(self.schedule_thumbs)
-        self.strip.itemChanged.connect(self.sync_current_save)
+        self.strip.itemChanged.connect(self.selection_changed)
         self.thumb_size = W.QComboBox()
         self.thumb_size.addItems(["작게", "보통", "크게"])
         self.thumb_size.setCurrentIndex(1)
@@ -220,6 +220,22 @@ class Window(W.QMainWindow):
         strip_controls.addSpacing(20)
         strip_controls.addWidget(self.current_save)
         strip_controls.addStretch()
+        self.select_all_save = button("전체 선택", lambda: self.select_save("all"))
+        self.select_recommended = button("확인 필요 제외", lambda: self.select_save("recommended"))
+        self.clear_save = button("선택 해제", lambda: self.select_save("none"))
+        self.select_all_save.setToolTip("보정값이 있는 모든 사진 선택 · 확인 필요 사진 포함 (Ctrl+A)")
+        self.select_recommended.setToolTip("확인 필요 표시가 없는 보정 결과만 선택")
+        self.save_count = W.QLabel("저장 선택 0장 / 가능 0장")
+        for w in (self.select_all_save, self.select_recommended, self.clear_save, self.save_count):
+            strip_controls.addWidget(w)
+        self.select_shortcut = G.QShortcut(G.QKeySequence("Ctrl+A"), self.strip)
+        self.select_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        self.select_shortcut.activated.connect(lambda: self.select_save("all"))
+        self.selection_locked = False
+        self.selection_timer = QTimer(self)
+        self.selection_timer.setSingleShot(True)
+        self.selection_timer.setInterval(50)
+        self.selection_timer.timeout.connect(self.refresh_save_selection)
         center.addLayout(strip_controls)
         center.addWidget(self.strip)
         right = panel(split)
@@ -672,9 +688,13 @@ class Window(W.QMainWindow):
             + (f"모델 v{v}" if v else "활성 모델 없음")
         )
         self.draw()
+        self.refresh_save_selection()
         self.refresh_workflow()
 
     def busy(self, on):
+        self.selection_locked = on and getattr(self, "active_kind", "") != "thumb"
+        self.strip.save_selection_enabled = not self.selection_locked
+        self.refresh_save_selection()
         for w in (self.toolbar, self.menuBar(), self.options, self.retry,
                   self.brand, self.manage_button, self.versions_button):
             w.setDisabled(on)
@@ -843,6 +863,7 @@ class Window(W.QMainWindow):
             self.items[p] = item
         self.strip.setUpdatesEnabled(True)
         self.strip.blockSignals(False)
+        self.refresh_save_selection()
         if paths:
             self.strip.setCurrentRow(0)
             if warm_thumbs:
@@ -854,17 +875,56 @@ class Window(W.QMainWindow):
 
     def sync_current_save(self, *_):
         item = self.strip.currentItem()
-        enabled = bool(item and self.results.get(self.current, {}).get("edits")
-                       and item.data(Qt.CheckStateRole) is not None)
+        eligible = bool(item and self.results.get(self.current, {}).get("edits")
+                        and item.data(Qt.CheckStateRole) is not None)
+        enabled = eligible and not self.selection_locked
         self.current_save.blockSignals(True)
         self.current_save.setEnabled(enabled)
-        self.current_save.setChecked(enabled and item.checkState() == Qt.Checked)
+        self.current_save.setChecked(eligible and item.checkState() == Qt.Checked)
         self.current_save.blockSignals(False)
 
     def toggle_current_save(self, checked):
         item = self.strip.currentItem()
-        if item and self.results.get(self.current, {}).get("edits") and item.data(Qt.CheckStateRole) is not None:
+        if not self.selection_locked and item and self.results.get(self.current, {}).get("edits") and item.data(Qt.CheckStateRole) is not None:
             item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+
+    def eligible_save(self):
+        return [(p, r, self.items[p]) for p, r in self.results.items()
+                if p in self.items and r.get("edits")
+                and self.items[p].data(Qt.CheckStateRole) is not None]
+
+    def selection_changed(self, *_):
+        self.sync_current_save()
+        # Prediction and thumbnail results arrive in bursts. Coalesce bulk counts.
+        if not self.selection_timer.isActive():
+            self.selection_timer.start()
+
+    def refresh_save_selection(self):
+        eligible = self.eligible_save()
+        selected = sum(item.checkState() == Qt.Checked for _, _, item in eligible)
+        review = sum(bool(r.get("review")) for _, r, _ in eligible)
+        self.save_count.setText(f"저장 선택 {selected:,}장 / 가능 {len(eligible):,}장 · 확인 필요 {review:,}장")
+        allowed = bool(eligible) and not self.selection_locked
+        self.select_all_save.setEnabled(allowed)
+        self.select_shortcut.setEnabled(allowed)
+        self.select_recommended.setEnabled(allowed)
+        self.clear_save.setEnabled(allowed and selected > 0)
+        self.sync_current_save()
+
+    def select_save(self, mode):
+        if self.selection_locked:
+            return
+        self.strip.blockSignals(True)
+        self.strip.setUpdatesEnabled(False)
+        try:
+            for _, result, item in self.eligible_save():
+                checked = mode == "all" or (mode == "recommended" and not result.get("review"))
+                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        finally:
+            self.strip.setUpdatesEnabled(True)
+            self.strip.blockSignals(False)
+        self.strip.viewport().update()
+        self.refresh_save_selection()
 
     def schedule_thumbs(self, *_):
         if self.pages.currentIndex() == 0 and self.paths and not self.thumbnail_cancelled:
@@ -972,6 +1032,7 @@ class Window(W.QMainWindow):
             self.items[r].setText("저장됨 · " + r.name)
             self.items[r].setData(Qt.CheckStateRole, None)
             self.results.pop(r, None)
+            self.selection_changed()
             if r == self.current:
                 self.draw()
             return
@@ -981,6 +1042,9 @@ class Window(W.QMainWindow):
         item.setText(("확인 · " if r["review"] else "") + p.name)
         if r["edits"]:
             item.setCheckState(Qt.Unchecked if r["review"] else Qt.Checked)
+        else:
+            item.setData(Qt.CheckStateRole, None)
+        self.selection_changed()
         if p == self.current:
             self.draw()
 
@@ -1068,6 +1132,8 @@ class Window(W.QMainWindow):
         )
 
     def save(self, paths=None):
+        if self.job:
+            return
         rows = [
             self.results[p]
             for p in paths or self.paths
@@ -1077,11 +1143,15 @@ class Window(W.QMainWindow):
         ]
         if not rows:
             return self.info(
-                "저장할 사진을 썸네일에서 체크하거나 ‘현재 사진 저장 선택’을 누르세요. 확인 필요 사진은 기본 제외됩니다."
+                "저장할 사진을 ‘전체 선택’, ‘확인 필요 제외’ 또는 썸네일 체크로 선택하세요. 보정값이 없는 사진은 저장할 수 없습니다."
             )
+        review_count = sum(bool(r.get("review")) for r in rows)
+        review_note = (f"\n확인 필요 사진 {review_count:,}장 포함 · 저장 전 확인하세요." if review_count else "")
         if confirm(
             self,
-            f"{len(rows)}장의 XMP를 백업 후 저장할까요? Lightroom의 편집 내용을 먼저 파일에 저장하세요.",
+            f"선택한 {len(rows):,}장의 XMP를 백업 후 저장할까요?{review_note}\n"
+            "선택하지 않은 사진과 보정에 실패한 사진은 변경하지 않습니다.\n"
+            "Lightroom의 편집 내용을 먼저 파일에 저장하세요.",
         ):
             s = self.s
             self.run(lambda j: jobs.save(j, self.db, s, rows), kind="save")
@@ -1132,7 +1202,7 @@ class Window(W.QMainWindow):
         if cmd == "생성":
             s = self.db.create(name)
         elif cmd == "복제":
-            with self.db.db:
+            with self.db.lock, self.db.db:
                 s = self.db.import_style(self.db.export(s), name)
         else:
             self.db.rename(s, name)
@@ -1192,12 +1262,14 @@ class Window(W.QMainWindow):
 
         dest = connect(Path(d) / "editor.sqlite")
         try:
-            self.db.db.backup(dest)
+            with self.db.lock:
+                self.db.db.backup(dest)
         finally:
             dest.close()
         root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LightroomAIEditor"
         (root / "location.txt").write_text(d, "utf8")
-        self.db.db.close()
+        with self.db.lock:
+            self.db.db.close()
         self.db = Store(Path(d))
         self.info("저장 위치 변경 완료 · 기존 복사본 유지")
 
@@ -1208,8 +1280,10 @@ class Window(W.QMainWindow):
             return
         self.timer.stop()
         self.thumb_timer.stop()
+        self.selection_timer.stop()
         if self.sensor:
             self.sensor.wait()
-        self.db.db.close()
+        with self.db.lock:
+            self.db.db.close()
         event.accept()
 

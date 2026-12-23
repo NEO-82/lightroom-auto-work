@@ -345,3 +345,94 @@ def test_mode_specific_ui(tmp_path, monkeypatch):
     w.data_actions()
     assert w.pages.currentWidget()==w.manage_page
     w.close()
+
+
+def test_bulk_xmp_selection(tmp_path, monkeypatch):
+    """A full wedding must not require checking 1,600 cards individually."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from src import ui
+
+    app = QApplication.instance() or QApplication([])
+    app.setStyleSheet(ui.THEME)
+    monkeypatch.setattr(ui.Window, "start_preview", lambda self: None)
+    win = ui.Window(tmp_path)
+    win.thumbnail_cancelled = True
+    paths = [tmp_path / f"본식_{i:04}.ARW" for i in range(1643)]
+    win.show_work()
+    win.populate(paths, warm_thumbs=False)
+    win.show()
+    try:
+        # 10 failed or unprocessed, one with no proposed edits.
+        for i, p in enumerate(paths[:1633]):
+            win.result(dict(path=p, edits={"Tint": 4} if i else {},
+                            review=["검증 표본 부족"] if i % 2 else []))
+        win.refresh_save_selection()
+        assert len(win.eligible_save()) == 1632
+        assert win.select_all_save.isEnabled()
+        win.select_all_save.click()
+        assert all(win.items[p].checkState() == Qt.Checked for p in paths[1:1633])
+        assert all(win.items[p].data(Qt.CheckStateRole) is None
+                   for p in paths[:1] + paths[1633:])
+        assert "1,632장" in win.save_count.text()
+        win.clear_save.click()
+        assert not any(item.checkState() == Qt.Checked for _, _, item in win.eligible_save())
+        win.select_recommended.click()
+        assert all((item.checkState() == Qt.Checked) == (not r["review"])
+                   for _, r, item in win.eligible_save())
+        win.clear_save.click()
+        win.activateWindow()
+        win.strip.setFocus()
+        app.processEvents()
+        QTest.keyClick(win.strip, Qt.Key_A, Qt.ControlModifier)
+        app.processEvents()
+        assert all(item.checkState() == Qt.Checked for _, _, item in win.eligible_save())
+        # Deselecting one photo must still work after bulk selection.
+        win.items[paths[1]].setCheckState(Qt.Unchecked)
+        captured = []
+        monkeypatch.setattr(ui, "confirm", lambda _, msg: captured.append(msg) or True)
+        monkeypatch.setattr(win, "run", lambda task, **kwargs: captured.append(task))
+        win.save()
+        assert "1,631장" in captured[0] and "확인 필요 사진" in captured[0]
+        saved_rows = []
+        monkeypatch.setattr(jobs, "save", lambda job, db, s, rows: saved_rows.extend(rows))
+        captured[1](None)
+        assert {r["path"] for r in saved_rows} == set(paths[2:1633])
+        win.result(paths[2])
+        win.refresh_save_selection()
+        assert win.items[paths[2]].data(Qt.CheckStateRole) is None
+        assert len(win.eligible_save()) == 1631
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_parallel_database_cache_access(tmp_path):
+    """Exercise concurrent read/write while keeping training data intact."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    db = Store(tmp_path)
+    db.add(1, [dict(id="original", session="before")])
+    db.save_model(1, {"accepted": True, "tag": "v1"})
+
+    def worker(worker_id):
+        for n in range(100):
+            k = f"{worker_id}:{n}"
+            value = {"worker": worker_id, "n": n}
+            db.put("cache", k, value)
+            assert db.get("cache", k) == value
+            assert db.current(1) == 1
+            assert db.rows(1)[0]["id"] == "original"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(8)))
+    assert db.db.execute("pragma integrity_check").fetchone() == ("ok",)
+    assert db.db.execute("select count(*) from cache").fetchone() == (800,)
+    db.db.close()
+    reopened = Store(tmp_path)
+    assert reopened.current(1) == 1
+    assert reopened.versions(1)[1]["tag"] == "v1"
+    assert reopened.rows(1)[0]["id"] == "original"
+    reopened.db.close()
