@@ -40,7 +40,7 @@ class ReferenceDialog(W.QDialog):
         text = W.QLabel(
             "처음 한 번만  ·  Lightroom Classic의 파일 → 플러그인 관리자 → 추가에서 아래 경로를 붙여넣으세요.\n"
             "연결 대기를 누르고 Lightroom 라이브러리에서 기준 사진을 먼저 클릭한 뒤 Ctrl을 누른 채 대상 원본 1~30장을 선택하세요.\n"
-            "파일 → 플러그인 추가 기능 → 강남스냅 · 기준 사진 보정을 실행하고 이 창에서 기준 사진을 확인하세요.")
+            "라이브러리 → 플러그인 추가 기능 → 강남스냅 · 기준 사진 보정을 실행하고 이 창에서 기준 사진을 확인하세요.")
         text.setWordWrap(True)
         layout.addWidget(text)
         line = W.QHBoxLayout()
@@ -55,17 +55,21 @@ class ReferenceDialog(W.QDialog):
         self.strength.addItems(["강도 50%", "강도 75%", "강도 100%"])
         self.strength.setCurrentIndex(1)
         self.exposure = W.QCheckBox("노출도 조정 (최대 ±0.30 EV)")
+        self.optics = W.QCheckBox("색수차·프로필 교정")
+        self.optics.setChecked(True)
+        self.noise = W.QCheckBox("일반 노이즈 감소")
+        self.noise.setChecked(True)
         self.model = W.QCheckBox("개인 AI 참고")
         self.model.setEnabled(bool(parent.db.current(parent.s)))
         self.model.setToolTip("선택한 RAW 폴더의 일치하는 원본에만 현재 스타일의 예측을 일부 반영합니다.")
         self.raw_pick = button("RAW 폴더 지정", self.pick_folder)
         self.raw_pick.setEnabled(False)
         self.model.toggled.connect(self.raw_pick.setEnabled)
-        for w in (self.strength,self.exposure,self.model,self.raw_pick):
+        for w in (self.strength,self.exposure,self.optics,self.noise,self.model,self.raw_pick):
             line.addWidget(w)
         line.addStretch()
         layout.addLayout(line)
-        self.style_name = W.QLabel("현재 스타일 · "+parent.brand.currentText()+"   |   원본은 유지하고 가상 복사본만 조정합니다.")
+        self.style_name = W.QLabel("현재 스타일 · "+parent.brand.currentText()+"   |   선택한 사진에 직접 적용 · 보정 전 스냅샷 생성")
         self.style_name.setWordWrap(True)
         layout.addWidget(self.style_name)
         grid = W.QGridLayout()
@@ -105,7 +109,7 @@ class ReferenceDialog(W.QDialog):
         self.controls(False)
 
     def controls(self, running):
-        for w in (self.arm,self.strength,self.exposure,self.back):
+        for w in (self.arm,self.strength,self.exposure,self.optics,self.noise,self.back):
             w.setDisabled(running)
         self.model.setEnabled(not running and bool(self.host.db.current(self.host.s)))
         self.raw_pick.setEnabled(not running and self.model.isChecked())
@@ -155,7 +159,8 @@ class ReferenceDialog(W.QDialog):
                     if (old/"end").is_dir() or ((old/"stop").exists() and time.time()-old.stat().st_mtime>86400):
                         shutil.rmtree(old,ignore_errors=True)
             self.session = Session(ROOT,(.5,.75,1.)[self.strength.currentIndex()],
-                                   self.exposure.isChecked(), self.model_hint if self.model.isChecked() else None)
+                                   self.exposure.isChecked(), self.model_hint if self.model.isChecked() else None,
+                                   self.optics.isChecked(), self.noise.isChecked())
         except Exception as e:
             return self.status.setText("시작할 수 없습니다 · "+str(e))
         self.controls(True)
@@ -167,7 +172,7 @@ class ReferenceDialog(W.QDialog):
         for i,name in enumerate(["기준 사진","Lightroom 결과"]):
             self.labels[i].setText(name)
             self.images[i].setText(name+" 대기 중")
-        self.status.setText("연결 대기 중 · Lightroom의 파일 메뉴에서 강남스냅 플러그인을 실행하세요.")
+        self.status.setText("연결 대기 중 · Lightroom의 라이브러리 메뉴에서 강남스냅 플러그인을 실행하세요.")
         self.timer.start()
 
     def approve(self):
@@ -175,7 +180,7 @@ class ReferenceDialog(W.QDialog):
             self.session.approve()
             self.go.setEnabled(False)
             self.hold.setEnabled(True)
-            self.status.setText("가상 복사본을 만드는 중입니다. Lightroom에서 선택이나 설정을 바꾸지 마세요.")
+            self.status.setText("선택한 사진에 직접 보정 중입니다. Lightroom에서 선택이나 설정을 바꾸지 마세요.")
         except Exception as e:
             self.stop(str(e))
 
@@ -187,7 +192,7 @@ class ReferenceDialog(W.QDialog):
         except Exception as e:
             self.stop(str(e))
 
-    def stop(self, reason="중단 요청 · 이미 생성한 가상 복사본은 유지됩니다."):
+    def stop(self, reason="중단 요청 · 이미 적용한 보정은 유지됩니다."):
         if not self.session or self.stopping is not None:
             return
         self.stopping = time.monotonic()
@@ -272,8 +277,11 @@ class ReferenceDialog(W.QDialog):
                 count = len(list(self.session.path.glob("done_*")))
                 self.progress.setValue(count)
                 note = f" · 개인 AI 참고 {self.used}장" if self.model.isChecked() else ""
-                self.status.setText((f"완료 · 가상 복사본 {count}장{note} · Lightroom에서 결과를 확인하세요."
+                missing = (self.session.path/"settings_incomplete").exists()
+                self.status.setText((f"완료 · 선택한 사진 {count}장{note} · Lightroom에서 결과를 확인하세요."
                                      if result[1] else f"중단 · {count}장 완료 · Lightroom의 오류 안내를 확인하세요."))
+                if missing:
+                    self.status.setText(self.status.text()+" · 일부 기준 설정을 읽지 못했습니다. 렌즈·노이즈 항목을 확인하세요.")
                 self.finish()
                 return
             kind,im,name,*meta = result
@@ -287,7 +295,7 @@ class ReferenceDialog(W.QDialog):
                 self.labels[0].setText("기준 · "+name)
                 self.go.setText(f"{n}장 보정 시작")
                 self.go.setEnabled(True)
-                self.status.setText("기준 사진이 맞으면 시작하세요. 선택한 대상의 가상 복사본만 조정합니다.")
+                self.status.setText("기준 사진과 작업 장수를 확인하세요. 선택한 사진에 직접 적용하며 보정 전 스냅샷을 만듭니다.")
             else:
                 i,n,k,final,best,wb,prior = meta
                 self.used += int(prior)

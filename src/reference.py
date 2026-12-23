@@ -57,7 +57,7 @@ def score(ref, cur, wb=True):
 
 
 def proposal(ref, cur, base, current, strength, exposure, prior=None):
-    """Return absolute values, bounded relative to the initial virtual copy."""
+    """Return absolute values, bounded relative to the initial selected photo."""
     d = difference(ref, cur)
     delta = d * [3400, 100, 95, 100, 2.6]
     if prior:
@@ -105,7 +105,7 @@ def proof(folder):
 
 
 class Session:
-    def __init__(self, root, strength=.75, exposure=False, prior=None):
+    def __init__(self, root, strength=.75, exposure=False, prior=None, optics=True, noise=True):
         self.root = Path(root)
         self.path = self.root / uuid.uuid4().hex
         self.path.mkdir(parents=True)
@@ -117,6 +117,10 @@ class Session:
         self.finished = 0
         self.approved = False
         self.paused = self.stopped = False
+        if optics:
+            (self.path/"copy_optics").touch()
+        if noise:
+            (self.path/"copy_noise").touch()
         self.heartbeat()
         write(self.pointer, self.path.name)
 

@@ -6,5 +6,5 @@ return {
     LrLibraryMenuItems = {
         { title = "강남스냅 · 기준 사진 보정", file = "Match.lua" }
     },
-    VERSION = { major=0, minor=4, revision=0, build=1 },
+    VERSION = { major=0, minor=4, revision=1, build=1 },
 }

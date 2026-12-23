@@ -23,6 +23,27 @@ local function values(p)
     return {round(temp),round(tonumber(d.Tint) or 0),round(d.Highlights2012),
             round(d.Shadows2012),round(d.Exposure2012*100)}, d.WhiteBalance
 end
+local opticalKeys = {"AutoLateralCA", "LensProfileEnable"}
+local noiseKeys = {"LuminanceSmoothing", "LuminanceNoiseReductionDetail",
+    "LuminanceNoiseReductionContrast", "ColorNoiseReduction",
+    "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness"}
+local function copyAvailable(ref, optics, noise)
+    local settings = ref:getDevelopSettings()
+    local result, missing = {}, {}
+    local function copy(keys)
+        for _,k in ipairs(keys) do
+            local v = settings[k]
+            if type(v)=="number" or type(v)=="boolean" then
+                result[k]=v
+            else
+                missing[#missing+1]=k
+            end
+        end
+    end
+    if optics then copy(opticalKeys) end
+    if noise then copy(noiseKeys) end
+    return result, missing
+end
 local function same(list, wanted)
     if #list ~= #wanted then return false end
     local ids = {}
@@ -69,13 +90,12 @@ Task.startAsyncTask(function()
         assert(ref, "기준 사진을 먼저 선택하세요.")
         local all = cat:getTargetPhotos()
         assert(#all>=2 and #all<=31, "기준 1장과 작업할 사진 1~30장만 선택하세요.")
-        local targets, source = {}, {}
+        local targets = {}
         for _,p in ipairs(all) do
             assert(p:getRawMetadata("fileFormat")~="VIDEO", "동영상은 제외하세요.")
             if p.localIdentifier ~= ref.localIdentifier then
                 assert(not p:getRawMetadata("isVirtualCopy"), "작업 대상은 원본 사진을 선택하세요.")
                 table.insert(targets,p)
-                source[p.localIdentifier]=true
             end
         end
         assert(#targets==#all-1, "기준 사진 선택을 다시 확인하세요.")
@@ -111,22 +131,29 @@ Task.startAsyncTask(function()
         assert(wait("accept.txt")=="yes", "기준 사진 승인 오류")
         assert(same(cat:getTargetPhotos(),all) and cat:getTargetPhoto().localIdentifier==ref.localIdentifier,
             "선택한 사진이 바뀌었습니다. 다시 시도하세요.")
-        local others={}
-        for j=2,#targets do table.insert(others,targets[j]) end
-        cat:setSelectedPhotos(targets[1],others)
-        Task.sleep(.25)
-        wait()
-        assert(cat:getTargetPhoto() and same(cat:getTargetPhotos(),targets), "선택 범위를 확인할 수 없습니다.")
-        local copies = cat:createVirtualCopies("강남스냅 · "..token:sub(1,6))
-        assert(copies and #copies==#targets, "가상 복사본을 모두 만들지 못했습니다.")
-        for _,p in ipairs(copies) do
-            local master=p:getRawMetadata("masterPhoto")
-            assert(p:getRawMetadata("isVirtualCopy") and master and source[master.localIdentifier],
-                "가상 복사본 확인 실패")
-            source[master.localIdentifier]=nil
-        end
-        for i,p in ipairs(copies) do
+        local optics = File.exists(at("copy_optics"))
+        local noise = File.exists(at("copy_noise"))
+        local shared, missing = copyAvailable(ref, optics, noise)
+        if #missing>0 then File.createDirectory(at("settings_incomplete")) end
+        for i,p in ipairs(targets) do
             wait()
+            assert(not p:getRawMetadata("isVirtualCopy"), "선택한 원본 사진이 변경되었습니다.")
+            local snapshot = "강남스냅 보정 전 · "..token:sub(1,8).." · "..i
+            cat:withWriteAccessDo(title,function()
+                check()
+                assert(not File.exists(at("pause")), "적용 중지")
+                assert(p:createDevelopSnapshot(snapshot,false), "보정 전 스냅샷 생성 실패")
+                if next(shared) then p:applyDevelopSettings(shared, title.." 기본 설정") end
+            end)
+            Task.sleep(.25)
+            wait()
+            local afterShared = p:getDevelopSettings()
+            for key,value in pairs(shared) do
+                if afterShared[key] ~= value then
+                    File.createDirectory(at("settings_incomplete"))
+                    break
+                end
+            end
             local base,originalWB = values(p)
             local src = p:getRawMetadata("path")
             -- Optional model hint; proofs and adjustments work without Lua file I/O.
@@ -139,7 +166,7 @@ Task.startAsyncTask(function()
                 local before,wb = values(p)
                 local tag = table.concat(before,"_")
                 render(p,at("p"..i.."_"..step))
-                File.createDirectory(at("ready_"..i.."_"..#copies.."_"..step.."_"..tag))
+                File.createDirectory(at("ready_"..i.."_".. #targets.."_"..step.."_"..tag))
                 local reply=wait("reply"..i.."_"..step..".txt")
                 local op,a,b,c,d,e=reply:match("^(%a+) (%-?%d+) (%-?%d+) (%-?%d+) (%-?%d+) (%-?%d+)$")
                 assert(op=="finish" or (op=="apply" and step<2), "잘못된 보정 응답")
@@ -167,7 +194,7 @@ Task.startAsyncTask(function()
                     assert(table.concat(now,"_")==tag and mode==wb, "작업 중 사진을 수정했습니다. 확인 후 다시 시작하세요.")
                     cat:withWriteAccessDo(title,function()
                         check()
-                        assert(not File.exists(at("pause")) and p:getRawMetadata("isVirtualCopy"), "적용 중지")
+                        assert(not File.exists(at("pause")) and not p:getRawMetadata("isVirtualCopy"), "적용 중지")
                         p:applyDevelopSettings(edits,title)
                     end)
                     Task.sleep(.25)
@@ -181,8 +208,8 @@ Task.startAsyncTask(function()
     end)
     if owns and File.exists(work) then File.createDirectory(at("end")) end
     if ok then
-        Dialog.message(title, "가상 복사본 "..completed.."장 처리 완료. Lightroom에서 결과를 검토하세요.", "info")
+        Dialog.message(title, "선택한 사진 "..completed.."장 처리 완료. Lightroom에서 결과를 검토하세요.", "info")
     else
-        Dialog.message(title,tostring(err).."\n완료 "..completed.."장 · 생성된 가상 복사본은 유지됩니다.","warning")
+        Dialog.message(title,tostring(err).."\n완료 "..completed.."장 · 변경된 사진과 보정 전 스냅샷은 유지됩니다.","warning")
     end
 end)
